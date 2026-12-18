@@ -152,7 +152,7 @@ pub struct Address {
     pub address: IpAddr,
 }
 pub fn local_public_addresses() -> Vec<Address> {
-    let mut result = Vec::new();
+    let mut result: Vec<Address> = Vec::new();
     #[cfg(unix)]
     unsafe {
         let mut head = std::ptr::null_mut();

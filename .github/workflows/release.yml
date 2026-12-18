@@ -2,6 +2,10 @@ name: R-Music release
 on:
   push:
     branches: [main]
+    # Repository presentation files are not part of any release asset.
+    paths-ignore:
+      - 'README*.md'
+      - 'docs/images/**'
   workflow_dispatch:
 permissions:
   contents: read
