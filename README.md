@@ -4,7 +4,7 @@
   <b>English</b> · <a href="README.zh-CN.md">简体中文</a>
 </p>
 
-Run R-Music Core on your NAS. Pick an album on your phone, play it through the living room stereo, and take your library with you on Android or Mac.
+**An open-source Roon alternative for your NAS.** Pick an album on your phone, play it through the living room stereo, and take your library with you on Android or Mac.
 
 **[Download](https://github.com/ddgsdde/Rmusic-Public/releases)** · [Set up your NAS](docs/quickstart.en.md) · [Connect a player or bridge](docs/quickstart.en.md#choose-a-player) · [Documentation](docs/README.md)
 

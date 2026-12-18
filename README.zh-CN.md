@@ -4,7 +4,7 @@
   <a href="README.md">English</a> · <b>简体中文</b>
 </p>
 
-把 R-Music Core 装在 NAS 上，用手机选一张专辑，让客厅音响播放。出门后，也能用 Android 或 Mac 继续听家里的曲库。
+**Roon 的开源平替，部署在你自己的 NAS 上。** 用手机选一张专辑，让客厅音响播放。出门后，也能用 Android 或 Mac 继续听家里的曲库。
 
 **[下载发行版](https://github.com/ddgsdde/Rmusic-Public/releases)** · [NAS 一键部署](docs/NAS.md) · [安装客户端与网桥](docs/install.md) · [文档导航](docs/README.md)
 
