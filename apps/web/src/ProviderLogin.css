@@ -1,0 +1,53 @@
+.provider-login-flow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: center;
+  min-block-size: 10rem;
+}
+
+.provider-login-flow > * {
+  grid-area: 1 / 1;
+}
+
+.provider-login-credentials[inert] {
+  visibility: hidden;
+}
+
+.provider-login-flow label {
+  display: grid;
+  gap: 7px;
+}
+
+.provider-login-wait {
+  display: grid;
+  justify-items: center;
+  gap: 16px;
+  padding-block: 24px;
+}
+
+.provider-login-wait .spin {
+  color: var(--accent);
+}
+
+.provider-login-verification button {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.provider-login-error {
+  color: var(--danger, #c95046);
+  margin: 0 0 12px;
+  overflow-wrap: anywhere;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .provider-login-stage {
+    animation: provider-login-enter 220ms ease-out both;
+  }
+}
+
+@keyframes provider-login-enter {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}

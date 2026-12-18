@@ -1,0 +1,30 @@
+{
+  "id": "opensubsonic",
+  "name": "OpenSubsonic",
+  "version": "0.1.0",
+  "api_version": "1",
+  "core_api": ">=0.1.0,<0.2.0",
+  "runtime": "python>=3.12",
+  "entrypoint": "provider.py",
+  "enabled": false,
+  "description": "连接自己的 Navidrome 或其他 OpenSubsonic 音乐服务",
+  "authentication": [
+    {"id":"server","mode":"credential_form","label":"连接音乐服务器","fields":[
+      {"id":"address","label":"服务器地址","kind":"url","required":true},
+      {"id":"username","label":"账号","kind":"text","required":true},
+      {"id":"password","label":"密码或应用密码","kind":"secret","required":true}
+    ]}
+  ],
+  "capabilities": [
+    "logout","account_context_v1","search","resolve","qualities","track_lookup_v1","metadata",
+    "playlists","playlist_tracks","sync","recommendations","related_catalog_v1",
+    "artist_albums_v1",
+    "artist_profile_v1","album_catalog_v1","authenticated_catalog_v1","parallel_account_rpc_v1","lyrics","original_cache","replay_gain_v1",
+    "contract_probe_v1"
+  ],
+  "playback_policies": ["stream_after_listening", "stream_all", "stream_manual", "download_first"],
+  "quality_options": [
+    {"id":"original","label":"源文件"},
+    {"id":"lossless_only","label":"仅无损源文件"}
+  ]
+}

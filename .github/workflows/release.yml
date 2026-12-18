@@ -1,0 +1,242 @@
+name: R-Music release
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: rmusic-release
+  cancel-in-progress: false
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_BUILD_JOBS: "2"
+  CARGO_PROFILE_RELEASE_LTO: "off"
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+  IMAGE: ghcr.io/ddgsdde/rmusic-public/core
+jobs:
+  version:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.id.outputs.version }}
+      build: ${{ steps.id.outputs.build }}
+    steps:
+      - id: id
+        run: |
+          echo "version=0.4.$((28 + GITHUB_RUN_NUMBER))" >> "$GITHUB_OUTPUT"
+          echo "build=$((10000 + GITHUB_RUN_NUMBER))" >> "$GITHUB_OUTPUT"
+
+  linux:
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 100
+    env:
+      ARCH: ${{ matrix.arch }}
+      RMUSIC_VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+        with: { persist-credentials: false }
+      - name: Build native NAS image with Web and providers
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          docker build --build-arg RMUSIC_SOURCE_REVISION="$GITHUB_SHA" --build-arg RMUSIC_SOURCE_SHA256="$(git archive HEAD | sha256sum | cut -d' ' -f1)" -t rmusic-core:public .
+          docker run -d --name smoke -e RMUSIC_DISCOVERY=0 rmusic-core:public
+          trap 'if [ "$?" -ne 0 ]; then docker logs smoke; fi; docker rm -f smoke >/dev/null' EXIT
+          for attempt in {1..45}; do
+            if docker exec smoke python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:7800/api/v1/status',timeout=2)" 2>/dev/null; then break; fi
+            sleep 2
+          done
+          docker exec smoke python3 -c "import urllib.request as u; assert u.urlopen('http://127.0.0.1:7800/api/v1/status').status == 200; assert b'<html' in u.urlopen('http://127.0.0.1:7800/').read().lower()"
+          docker exec smoke sh -ec 'test -s /data/bootstrap.token; test -f /data/plugins/qqmusic/provider.py; test -f /data/plugins/applemusic/provider.py; python3 -m pip check'
+          docker save rmusic-core:public | gzip -1 > "dist/rmusic-core-linux-$ARCH.tar.gz"
+      - name: Package ALSA bridge
+        run: |
+          docker build -f deploy/bridge/Dockerfile -t rmusic-bridge:public .
+          docker run --rm rmusic-bridge:public --build-info
+          bash deploy/bridge/package-linux.sh "$ARCH"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-${{ matrix.arch }}
+          path: dist/*
+          compression-level: 0
+          if-no-files-found: error
+
+  android:
+    needs: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      RMUSIC_VERSION: ${{ needs.version.outputs.version }}
+      RMUSIC_BUILD: ${{ needs.version.outputs.build }}
+      RMUSIC_RUST_PROFILE: release
+    steps:
+      - uses: actions/checkout@v5
+        with: { persist-credentials: false }
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Configure Android and Rust
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358"
+          echo "NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+          rustup update stable --no-self-update
+          rustup default stable
+          rustup target add aarch64-linux-android x86_64-linux-android
+      - name: Build universal APK
+        working-directory: android
+        run: ./gradlew --no-daemon :app:assembleRelease
+      - name: Sign and verify Android release
+        env:
+          ANDROID_KEYSTORE: ${{ secrets.RMUSIC_ANDROID_KEYSTORE }}
+          ANDROID_PASSWORD: ${{ secrets.RMUSIC_ANDROID_PASSWORD }}
+        run: bash scripts/package-android.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android
+          path: dist/*.apk
+          if-no-files-found: error
+
+  mac:
+    needs: version
+    runs-on: xcode-27
+    timeout-minutes: 90
+    env:
+      RMUSIC_VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+        with: { persist-credentials: false }
+      - name: Select Rust
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          xcodebuild -version
+      - name: Package Apple Silicon desktop and bridge
+        run: |
+          bash scripts/package-mac.sh RMusicDesktop
+          bash scripts/package-mac.sh RMusicBridge
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac
+          path: dist/*.dmg
+          if-no-files-found: error
+
+  windows:
+    needs: version
+    runs-on: windows-2025
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v5
+        with: { persist-credentials: false }
+      - name: Build WASAPI bridge
+        shell: bash
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          cargo build --release --locked -p rmusic-bridge --features adaptive-sync
+          target/release/rmusic-bridge.exe --build-info
+      - name: Package Windows
+        shell: pwsh
+        run: |
+          New-Item -Type Directory dist | Out-Null
+          Copy-Item target/release/rmusic-bridge.exe dist/
+          Compress-Archive -Path target/release/rmusic-bridge.exe,deploy/bridge/install-windows.cmd,LICENSE,crates/bridge/NOTICE-HQPlayer-Control.txt -DestinationPath dist/rmusic-bridge-windows-x64.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/*
+          if-no-files-found: error
+
+  addons:
+    needs: version
+    runs-on: ubuntu-24.04
+    env:
+      RMUSIC_VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+        with: { persist-credentials: false }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.13" }
+      - name: Check plugin contracts and package integrations
+        run: |
+          python -m pip install -r plugins/qqmusic/requirements.txt -r plugins/applemusic/requirements.txt -c deploy/nas/constraints.txt
+          PYTHONPATH=scripts python -m unittest scripts/test_plugin_dev.py scripts/test_prepare_core_plugins.py
+          python scripts/package-addons.py
+          cp deploy/nas/compose.yaml dist/
+          sed "s/^release='latest'/release='v$RMUSIC_VERSION'/" deploy/nas/install.sh > dist/install.sh
+          cp deploy/bridge/compose.yaml dist/bridge-compose.yaml
+          cp deploy/bridge/install-linux.sh dist/
+          cp docs/NAS.md dist/
+          zip -j dist/rmusic-nas.zip dist/compose.yaml dist/install.sh dist/NAS.md
+          zip -j dist/rmusic-embedded-bridge.zip docs/embedded-bridge.md docs/p4-development.md crates/core/src/embedded_bridge_tests.rs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: addons
+          path: |
+            dist/*.zip
+            dist/*.sh
+            dist/*.yaml
+            dist/*.md
+          if-no-files-found: error
+
+  publish:
+    needs: [version, linux, mac, android, windows, addons]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v5
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Verify the complete release
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          for file in rmusic-android.apk rmusic-{mac,bridge-mac}-arm64.dmg rmusic-bridge-windows-x64.zip rmusic-bridge.exe rmusic-{applemusic,qqmusic,opensubsonic,netease-metadata,airplay,home-assistant,plugin-sdk,embedded-bridge,nas}.zip rmusic-core-linux-{amd64,arm64}.tar.gz rmusic-bridge-linux-{amd64,arm64}.deb rmusic-bridge-docker-{amd64,arm64}.tar.gz install.sh compose.yaml; do test -s "$file"; done
+          for file in *.zip; do unzip -tq "$file"; done
+          sha256sum * > SHA256SUMS
+          sha256sum -c SHA256SUMS
+      - name: Publish complete GitHub Release
+        run: gh release create "v$VERSION" --target "$GITHUB_SHA" --title "R-Music $VERSION" --notes-file docs/RELEASE.md --latest dist/*
+
+  registry:
+    needs: [version, publish]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: linux-*
+          path: dist
+          merge-multiple: true
+      - name: Mirror released images to GHCR
+        run: |
+          set -euo pipefail
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          for arch in amd64 arm64; do
+            docker load -i "dist/rmusic-core-linux-$arch.tar.gz"
+            test "$(docker image inspect rmusic-core:public -f '{{.Architecture}}')" = "$arch"
+            docker tag rmusic-core:public "$IMAGE:$GITHUB_SHA-$arch"
+            docker push "$IMAGE:$GITHUB_SHA-$arch"
+            docker rmi rmusic-core:public
+          done
+          docker buildx imagetools create -t "$IMAGE:$VERSION" -t "$IMAGE:latest" "$IMAGE:$GITHUB_SHA-amd64" "$IMAGE:$GITHUB_SHA-arm64"

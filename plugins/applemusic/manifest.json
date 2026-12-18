@@ -1,0 +1,52 @@
+{
+  "id": "applemusic",
+  "name": "Apple Music",
+  "version": "0.2.18",
+  "api_version": "1",
+  "core_api": ">=0.1.0,<0.2.0",
+  "runtime": "python>=3.12",
+  "entrypoint": "provider.py",
+  "enabled": false,
+  "description": "通过 Gamdl 和私有 Wrapper v2 会话播放 Apple Music，优先 ALAC，缺少无损时回退 AAC",
+  "authentication": [
+    {
+      "id": "wrapper",
+      "mode": "credential_form",
+      "label": "连接已登录的 Wrapper",
+      "fields": [
+        {"id": "address", "label": "Wrapper 私有地址", "kind": "url", "required": true}
+      ]
+    },
+    {
+      "id": "apple_id",
+      "mode": "credential_form",
+      "label": "登录 Apple ID",
+      "fields": [
+        {"id": "address", "label": "Wrapper 私有地址", "kind": "url", "required": true},
+        {"id": "username", "label": "Apple ID", "kind": "text", "required": true},
+        {"id": "password", "label": "Apple ID 密码", "kind": "secret", "required": true}
+      ]
+    }
+  ],
+  "capabilities": [
+    "account_context_v1", "logout", "search", "resolve", "qualities", "track_lookup_v1",
+    "playlists", "playlist_tracks", "playlist_write_v1", "lyrics", "original_cache", "login_challenge_v1",
+    "authenticated_catalog_v1", "parallel_account_rpc_v1", "metadata", "related_catalog_v1", "artist_albums_v1",
+    "artist_profile_v1", "artist_discography_v1", "catalog_order_v1", "separate_playback_stream_v1",
+    "album_catalog_v1", "recommendations", "recommendation_snapshot_v1", "browse_tracks_v1", "contract_probe_v1",
+    "media_loudness_v1"
+  ],
+  "artist_catalog_sorts": {
+    "tracks": ["default", "hot", "release_new", "release_old"],
+    "albums": ["default", "release_new", "release_old"]
+  },
+  "playback_policies": ["download_first", "stream_after_listening", "stream_all", "stream_manual"],
+  "default_playback_policy": "download_first",
+  "ephemeral_media_directory": "staged-media",
+  "original_download_concurrency": {"max": 3, "default": 3},
+  "quality_aliases": {"alac": "alac-hires"},
+  "quality_options": [
+    {"id": "alac-hires", "label": "高解析无损 → 标准无损 → AAC"},
+    {"id": "alac-lossless", "label": "仅标准无损（ALAC）", "cache_actual_quality": "alac-lossless"}
+  ]
+}

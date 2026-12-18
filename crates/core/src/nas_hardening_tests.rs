@@ -1,0 +1,325 @@
+use super::*;
+#[tokio::test]
+async fn playlist_exchange_is_owned_bounded_explicit_and_never_fetches_urls() {
+    let f = Fixture::new().await;
+    f.collection_tracks().await;
+    let content=json!({"format":"rmusic-playlist","version":1,"tracks":[{"id":"local-shared","source":"local","title":"夜航"},{"title":"夜航 · 验收曲","artist":"林间","album":"夜航","duration":30},{"location":"http://127.0.0.1:1/must-not-fetch.flac","title":"Unknown"}]}).to_string();
+    let (status, preview) = f
+        .call(
+            "POST",
+            "/api/v1/playlists/import/preview",
+            Some(json!({"format":"json","content":content,"offset":0,"limit":2})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(preview["total"], 3);
+    assert_eq!(preview["items"].as_array().unwrap().len(), 2);
+    assert_eq!(preview["items"][0]["status"], "matched");
+    assert_eq!(preview["items"][1]["status"], "review");
+    assert!(preview["items"][1]["matched"].is_null());
+    assert_eq!(
+        preview["items"][1]["candidates"].as_array().unwrap().len(),
+        2
+    );
+    let (_, page) = f
+        .call(
+            "POST",
+            "/api/v1/playlists/import/preview",
+            Some(json!({"format":"json","content":content,"offset":2})),
+        )
+        .await;
+    assert_eq!(page["items"][0]["status"], "missing");
+    let (status, created) = f
+        .call(
+            "POST",
+            "/api/v1/playlists/import",
+            Some(json!({"name":"导入列表","track_ids":["local-shared","qq-only","local-shared"]})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let id = created["id"].as_str().unwrap();
+    let (_, export) = f
+        .call(
+            "GET",
+            &format!("/api/v1/playlists/{id}/export?format=json"),
+            None,
+        )
+        .await;
+    assert_eq!(export["tracks"].as_array().unwrap().len(), 3);
+    assert_eq!(export["tracks"][0]["id"], "local-shared");
+    assert!(export["tracks"][0].get("provider_data").is_none());
+    assert_eq!(
+        call(
+            &f.app,
+            "POST",
+            "/api/v1/playlists/import",
+            None,
+            Some(json!({"name":"Not authorized","track_ids":["qq-only"]}))
+        )
+        .await
+        .0,
+        StatusCode::UNAUTHORIZED
+    );
+}
+#[tokio::test]
+async fn empty_or_missing_mount_never_marks_the_existing_library_missing() {
+    let f = Fixture::new().await;
+    let root = f.s.config.data.join("offline-root");
+    std::fs::create_dir(&root).unwrap();
+    let path = root.to_string_lossy().into_owned();
+    f.s.db.run(move|c|{c.execute("INSERT INTO roots(id,path) VALUES('offline',?1)",[path])?;c.execute("INSERT INTO tracks(id,root_id,title,artist,album,album_artist,source,format,recording_id,created_at) VALUES('retained','offline','T','A','B','A','local','flac','r',0)",[])?;c.execute("INSERT INTO jobs(id,kind,status,created_at) VALUES('scan-empty','scan','running',0)",[])?;Ok(())}).await.unwrap();
+    assert!(library::run_scan_job(&f.s, "scan-empty")
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("目录为空"));
+    std::fs::remove_dir(&root).unwrap();
+    assert!(library::run_scan_job(&f.s, "scan-empty")
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("离线"));
+    assert!(f
+        .s
+        .db
+        .read(|c| Ok(c.query_row(
+            "SELECT available FROM tracks WHERE id='retained'",
+            [],
+            |r| r.get::<_, bool>(0)
+        )?))
+        .await
+        .unwrap());
+}
+
+#[tokio::test]
+async fn resumed_scan_revalidates_paths_from_its_previous_attempt() {
+    let f = Fixture::new().await;
+    let (removed, wav) = f.add_audio().await;
+    let root = f.s.config.data.join("测试专辑");
+    std::fs::write(root.join("保留.wav"), &wav).unwrap();
+    f.s.db.run(|c| {
+        c.execute("INSERT INTO jobs(id,kind,status,created_at) VALUES('rescan','scan','running',0)", [])?;
+        Ok(())
+    }).await.unwrap();
+    assert!(library::run_scan_job(&f.s, "rescan").await.unwrap());
+    std::fs::remove_file(root.join("夜航.wav")).unwrap();
+    assert!(library::run_scan_job(&f.s, "rescan").await.unwrap());
+    let (was_removed, kept, processed) = f.s.db.read(move |c| Ok((
+        c.query_row("SELECT available=0 FROM tracks WHERE id=?1", [removed], |r| r.get::<_,bool>(0))?,
+        c.query_row("SELECT COUNT(*) FROM tracks WHERE available=1", [], |r| r.get::<_,i64>(0))?,
+        c.query_row("SELECT processed FROM jobs WHERE id='rescan'", [], |r| r.get::<_,i64>(0))?,
+    ))).await.unwrap();
+    assert_eq!((was_removed, kept, processed), (true, 1, 1));
+}
+
+#[tokio::test]
+async fn database_check_and_rebuild_restore_missing_search_entries() {
+    let f = Fixture::new().await;
+    let (id, _) = f.add_audio().await;
+    let path = "/api/v1/maintenance/database";
+    assert_eq!(call(&f.app, "POST", path, None, None).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(f.call("GET", path, None).await.1, json!({"ok":true,"messages":["ok"]}));
+    f.s.db.run(|c| { c.execute("DELETE FROM track_search", [])?; Ok(()) }).await.unwrap();
+    let query = "/api/v1/library/tracks?q=%E5%A4%9C%E8%88%AA";
+    assert_eq!(f.call("GET", query, None).await.1["total"], 0);
+    assert_eq!(f.call("POST", path, None).await.1, json!({"indexed":1}));
+    assert_eq!(f.call("GET", query, None).await.1["items"][0]["id"], id);
+}
+
+#[tokio::test]
+async fn shared_dsp_presets_apply_and_preserve_account_ownership() {
+    let f=Fixture::new().await;
+    let base="/api/v1/dsp/presets";
+    let config=json!({"enabled":true,"normalize":true,"loudness_mode":"smart","target_lufs":-16});
+    let (status,created)=f.call("POST",base,Some(json!({"name":"Listening room","config":config}))).await;
+    assert_eq!(status,StatusCode::OK,"{created}");
+    assert_eq!(created["config"]["loudness_mode"],"smart");
+    let id=created["id"].as_str().unwrap();
+    let path=format!("{base}/{id}");
+    let (status,updated)=f.call("PUT",&path,Some(json!({"name":"Evening","config":config}))).await;
+    assert_eq!(status,StatusCode::OK,"{updated}");
+    let (status,applied)=f.call("POST",&format!("{path}/apply"),Some(json!({"zone_id":"zone-local"}))).await;
+    assert_eq!(status,StatusCode::OK,"{applied}");
+    assert_eq!(applied["dsp"],updated["config"]);
+    assert_eq!(call(&f.app,"GET",base,None,None).await.0,StatusCode::UNAUTHORIZED);
+    assert_eq!(f.call("DELETE",&path,None).await.0,StatusCode::NO_CONTENT);
+    assert_eq!(f.call("GET",base,None).await.1["items"],json!([]));
+    assert_eq!(f.s.zones.read().await["zone-local"].dsp["preset_name"],"Evening");
+}
+
+#[tokio::test]
+async fn album_gain_is_shared_and_smart_excludes_shuffle_and_radio() {
+    let f=Fixture::new().await;
+    let (seed,_)=f.add_audio().await;
+    let tracks=f.s.db.run(move |c| {
+        let base=c.query_row("SELECT * FROM tracks WHERE id=?1",[seed],models::Track::from_row)?;
+        let mut result=Vec::new();
+        for (number,lufs,peak) in [(1,-20.,-3.),(2,-30.,-1.)] {
+            let mut track=base.clone();track.id=format!("gain-{number}");track.recording_id=track.id.clone();
+            track.album="Test gain album".into();track.track_number=number;track.disc_number=1;track.duration=100.;
+            track.integrated_lufs=Some(lufs);
+            track.provider_data=json!({"integrated_lufs":lufs,"analysis":{"loudness":{"true_peak_dbfs":peak}}});
+            library::upsert(c,&track,None,None,0,0,None,None)?;
+            result.push(track);
+        }
+        Ok(result)
+    }).await.unwrap();
+    let mut zone=f.s.zones.read().await["zone-local"].clone();
+    zone.dsp=json!({"enabled":true,"normalize":true,"loudness_mode":"smart"});
+    zone.queue=tracks.clone();
+    for (index,track) in tracks.iter().enumerate() {
+        let album=loudness::album_measurement(&f.s,&zone,track,index,&tracks).await.unwrap().unwrap();
+        let expected=10.*((0.01_f64+0.001)/2.).log10();
+        assert!((album.integrated-expected).abs()<1e-9);
+        assert_eq!(album.true_peak,Some(-1.));
+    }
+    zone.shuffle=true;
+    assert!(loudness::album_measurement(&f.s,&zone,&tracks[0],0,&tracks).await.unwrap().is_none());
+    zone.shuffle=false;zone.radio_from=Some(1);
+    assert!(loudness::album_measurement(&f.s,&zone,&tracks[1],1,&tracks).await.unwrap().is_none());
+    zone.dsp["loudness_mode"]=json!("album");
+    assert!(loudness::album_measurement(&f.s,&zone,&tracks[1],1,&tracks).await.unwrap().is_some());
+}
+#[tokio::test]
+async fn health_and_identity_search_are_authorized_and_honest() {
+    let f = Fixture::new().await;
+    f.collection_tracks().await;
+    let (status, value) = f.call("GET", "/api/v1/maintenance/health", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(value["storage"]["durability"], "FULL");
+    assert_eq!(value["database"]["read_connections"], 4);
+    let (status, result) = f
+        .call(
+            "GET",
+            "/api/v1/music/entities?q=%E5%A4%9C%E8%88%AA&kind=release",
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(result["total"].as_i64().unwrap() > 0);
+    assert!(result["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|v| v["kind"] == "release"));
+    assert_eq!(
+        f.call("GET", "/api/v1/stats?timezone=Invalid%2FZone", None)
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+}
+
+#[tokio::test]
+async fn import_retries_are_idempotent_across_restart_and_reject_changed_intent() {
+    let f = Fixture::new().await;
+    f.collection_tracks().await;
+    let body = json!({"request_id":uuid::Uuid::new_v4().to_string(),"name":"重试验收","track_ids":["local-shared","qq-only"]});
+    let (first, second) = tokio::join!(
+        f.call("POST", "/api/v1/playlists/import", Some(body.clone())),
+        f.call("POST", "/api/v1/playlists/import", Some(body.clone()))
+    );
+    assert_eq!(first.0, StatusCode::OK);
+    assert_eq!(second.0, StatusCode::OK);
+    assert_eq!(first.1["id"], second.1["id"]);
+    let restarted = AppState::new(
+        crate::db::Db::open(&f.s.config.data.join("db.sqlite")).unwrap(),
+        f.s.config.clone(),
+        "test".into(),
+    )
+    .await
+    .unwrap();
+    let (status, replayed) = call(
+        &app(restarted),
+        "POST",
+        "/api/v1/playlists/import",
+        Some(&f.token),
+        Some(body.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(replayed["id"], first.1["id"]);
+    assert_eq!(replayed["replayed"], true);
+    let mut conflict = body.clone();
+    conflict["name"] = json!("不同意图");
+    assert_eq!(
+        f.call("POST", "/api/v1/playlists/import", Some(conflict))
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    let path = format!("/api/v1/playlists/{}", first.1["id"].as_str().unwrap());
+    assert_eq!(
+        f.call("DELETE", &path, None).await.0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        f.call("POST", "/api/v1/playlists/import", Some(body))
+            .await
+            .0,
+        StatusCode::GONE
+    );
+}
+
+#[tokio::test]
+async fn metadata_only_local_track_reports_recovery_action_instead_of_internal_error() {
+    let f = Fixture::new().await;
+    f.collection_tracks().await;
+    f.s.db
+        .run(|c| {
+            c.execute("UPDATE tracks SET path=NULL WHERE id='local-shared'", [])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let (status, result) = f
+        .call("GET", "/api/v1/library/tracks/local-shared", None)
+        .await;
+    assert_eq!(status, StatusCode::GONE);
+    assert_eq!(result["error"]["code"], "media_missing");
+    assert!(result["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("重新定位"));
+}
+#[tokio::test]
+async fn two_mib_playlist_content_fits_the_json_envelope_and_larger_content_is_rejected() {
+    let f = Fixture::new().await;
+    let tail = "\n/missing.wav\n";
+    let content = format!("#{}{}", "x".repeat(2 * 1024 * 1024 - 1 - tail.len()), tail);
+    assert_eq!(content.len(), 2 * 1024 * 1024);
+    let (status, value) = f
+        .call(
+            "POST",
+            "/api/v1/playlists/import/preview",
+            Some(json!({"format":"m3u8","content":content})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(value["total"], 1);
+    let (status, _) = f
+        .call(
+            "POST",
+            "/api/v1/playlists/import/preview",
+            Some(json!({"format":"m3u8","content":"#".repeat(2*1024*1024+1)})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn statistics_timezone_is_core_owned_defaults_to_shanghai_and_rejects_invalid_updates() {
+    let f=Fixture::new().await;
+    assert_eq!(f.call("GET","/api/v1/settings",None).await.1["statistics_timezone"],"Asia/Shanghai");
+    let(_,stats)=f.call("GET","/api/v1/stats?period_days=1",None).await;
+    assert_eq!(stats["timezone"],"Asia/Shanghai");
+    assert_eq!(stats["end_day"],chrono::Utc::now().with_timezone(&chrono_tz::Asia::Shanghai).format("%Y-%m-%d").to_string());
+    assert_eq!(f.call("PATCH","/api/v1/settings",Some(json!({"statistics_timezone":"America/New_York"}))).await.0,StatusCode::OK);
+    assert_eq!(f.call("GET","/api/v1/stats?period_days=1",None).await.1["timezone"],"America/New_York");
+    assert_eq!(f.call("GET","/api/v1/stats?period_days=1&timezone=UTC",None).await.1["timezone"],"UTC");
+    assert_eq!(f.call("PATCH","/api/v1/settings",Some(json!({"statistics_timezone":"Invalid/Timezone","name":"should-not-save"}))).await.0,StatusCode::BAD_REQUEST);
+    let(_,settings)=f.call("GET","/api/v1/settings",None).await;
+    assert_eq!(settings["statistics_timezone"],"America/New_York");assert_ne!(settings["name"],"should-not-save");
+    let restored=AppState::new(f.s.db.clone(),f.s.config.clone(),String::new()).await.unwrap();
+    assert_eq!(restored.setting("statistics_timezone",json!("missing")).await,"America/New_York");
+}

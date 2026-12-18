@@ -1,0 +1,15 @@
+name: rmusic-bridge
+services:
+  bridge:
+    image: rmusic-bridge:public
+    pull_policy: never
+    restart: unless-stopped
+    network_mode: host
+    devices:
+      - /dev/snd:/dev/snd
+    group_add:
+      - "${AUDIO_GID:-29}"
+    volumes:
+      - bridge-data:/home/rmusic
+volumes:
+  bridge-data:

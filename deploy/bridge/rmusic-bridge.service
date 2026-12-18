@@ -1,0 +1,19 @@
+[Unit]
+Description=R-Music LAN audio bridge
+After=network-online.target sound.target
+Wants=network-online.target
+
+[Service]
+DynamicUser=yes
+SupplementaryGroups=audio
+StateDirectory=rmusic-bridge
+Environment=RMUSIC_BRIDGE_DATA_DIR=/var/lib/rmusic-bridge
+EnvironmentFile=-/etc/default/rmusic-bridge
+ExecStart=/usr/bin/rmusic-bridge
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

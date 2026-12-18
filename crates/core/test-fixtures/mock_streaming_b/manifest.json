@@ -1,0 +1,19 @@
+{
+  "id": "mock_streaming_b",
+  "name": "Mock Streaming B",
+  "version": "1.0.0",
+  "entrypoint": "provider.py",
+  "api_version": "1",
+  "core_api": ">=0.1.0,<0.2.0",
+  "runtime": "python>=3.12",
+  "capabilities": [
+    "search", "resolve", "track_lookup_v1", "qualities", "recommendations", "playlists",
+    "playlist_tracks", "original_cache", "account_context_v1", "replay_gain_v1",
+    "metadata", "related_catalog_v1"
+  ],
+  "quality_options": [{"id": "studio_pcm", "label": "Studio PCM"}],
+  "authentication": [
+    {"id": "access_key", "mode": "token", "label": "Access key",
+     "fields": [{"id": "key", "kind": "secret", "label": "Key"}]}
+  ]
+}

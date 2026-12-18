@@ -1,0 +1,40 @@
+; Run with z3. Revisions and cursor indices model the serialized Core mutation.
+; Revisions stay below the application counter limit.
+(set-logic QF_AUFLIA)
+(set-info :status unsat)
+(declare-const queue (Array Int Int))
+(declare-const suffix (Array Int Int))
+(declare-const count Int)
+(declare-const additions Int)
+(declare-const cursor Int)
+(declare-const revision Int)
+(declare-const index Int)
+(assert (and (> count 0) (<= 0 cursor) (< cursor count) (<= 0 additions)))
+(define-fun appended ((i Int)) Int
+  (ite (< i count) (select queue i) (select suffix (- i count))))
+(define-fun next-revision ((replace Bool)) Int
+  (ite (or replace (> additions 0)) (+ revision 1) revision))
+
+(echo "tail append preserves every existing occurrence and its selected index")
+(push)
+(assert (and (<= 0 index) (< index count)))
+(assert (or (distinct (appended index) (select queue index))
+            (distinct (appended cursor) (select queue cursor))))
+(check-sat)
+(pop)
+
+(echo "an accepted empty continuation retains its revision")
+(push)
+(assert (= additions 0))
+(assert (distinct (next-revision false) revision))
+(check-sat)
+(pop)
+
+(echo "replacement including identical track IDs invalidates the previous continuation")
+(push)
+(declare-const expected Int)
+(assert (= expected revision))
+(assert (= additions 0))
+(assert (= expected (next-revision true)))
+(check-sat)
+(pop)

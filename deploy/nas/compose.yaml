@@ -1,0 +1,31 @@
+name: rmusic-public
+services:
+  core:
+    image: ${RMUSIC_IMAGE:-rmusic-core:public}
+    pull_policy: never
+    restart: unless-stopped
+    init: true
+    network_mode: host
+    environment:
+      RMUSIC_PORT: "${RMUSIC_PORT:-7800}"
+      RMUSIC_BACKUP_DIR: /backups
+      RMUSIC_DISCOVERY: "1"
+    volumes:
+      - core-data:/data
+      - audio-cache:/cache
+      - backups:/backups
+      - type: bind
+        source: ${RMUSIC_MUSIC:-./music}
+        target: /music
+        read_only: true
+        bind:
+          create_host_path: false
+    stop_grace_period: 30s
+    logging:
+      options:
+        max-size: "10m"
+        max-file: "3"
+volumes:
+  core-data:
+  audio-cache:
+  backups:

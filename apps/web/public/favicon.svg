@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="100 100 824 824">
+  <title>R-Music — Hi-Res Vinyl &amp; Core</title>
+  <defs>
+    <linearGradient id="bg" x1="0.12" y1="0" x2="0.88" y2="1">
+      <stop offset="0%" stop-color="#28201E"/>
+      <stop offset="55%" stop-color="#171211"/>
+      <stop offset="100%" stop-color="#0D0A0A"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="50%" cy="46%" r="52%">
+      <stop offset="0%" stop-color="#D87550" stop-opacity="0.28"/>
+      <stop offset="65%" stop-color="#C85F3C" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#0D0A0A" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="copper" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#EEA27F"/>
+      <stop offset="50%" stop-color="#D46B48"/>
+      <stop offset="100%" stop-color="#AC482A"/>
+    </linearGradient>
+    <linearGradient id="ivory" x1="0" y1="0" x2="0.6" y2="1">
+      <stop offset="0%" stop-color="#FFF9F2"/>
+      <stop offset="100%" stop-color="#EAD8C9"/>
+    </linearGradient>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#bg)"/>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#glow)"/>
+  <rect x="101.5" y="101.5" width="821" height="821" rx="183.5" fill="none" stroke="#FFF4EB" stroke-opacity="0.14" stroke-width="3"/>
+  <circle cx="512" cy="512" r="326" fill="none" stroke="#F4CBB5" stroke-opacity="0.07" stroke-width="2"/>
+  <circle cx="512" cy="512" r="284" fill="none" stroke="#F4CBB5" stroke-opacity="0.11" stroke-width="2.5"/>
+  <circle cx="512" cy="512" r="242" fill="none" stroke="#F4CBB5" stroke-opacity="0.08" stroke-width="2"/>
+  <circle cx="512" cy="512" r="200" fill="none" stroke="#E0815D" stroke-opacity="0.22" stroke-width="3"/>
+  <circle cx="512" cy="512" r="158" fill="url(#copper)"/>
+  <circle cx="512" cy="512" r="156" fill="none" stroke="#FFE7D6" stroke-opacity="0.32" stroke-width="2.5"/>
+  <path transform="translate(-16, 0)" fill="url(#ivory)" fill-rule="evenodd" d="M446 410Q446 400 456 400H530C585 400 618 429 618 474C618 509 598 534 567 545L621 612Q626 620 615 620H560L504 548H492V612Q492 620 484 620H456Q446 620 446 612ZM496 444Q492 441 492 446V502Q492 507 496 504L546 476Q551 473 546 470Z"/>
+  <path d="M674 268 C734 334 756 420 740 502" fill="none" stroke="url(#copper)" stroke-width="14" stroke-linecap="round" opacity="0.88"/>
+  <circle cx="674" cy="268" r="18" fill="#F4DFCF"/>
+  <circle cx="740" cy="502" r="11" fill="#F4DFCF"/>
+</svg>

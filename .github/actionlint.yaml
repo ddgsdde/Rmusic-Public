@@ -1,0 +1,4 @@
+# GitHub-hosted Apple Silicon image introduced after actionlint v1.7.12.
+# https://github.com/actions/runner-images/issues/15397
+self-hosted-runner:
+  labels: [xcode-27]

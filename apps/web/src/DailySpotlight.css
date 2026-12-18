@@ -1,0 +1,77 @@
+.dailyBox{--blue:var(--accent);--gray:var(--muted);--motion:cubic-bezier(.2,.75,.24,1);margin-bottom:24px}
+.dailyBox :is(.todays,.playSong,.swapSongs,.resumeDaily){display:flex;align-items:center;gap:5px;border:0;background:transparent;padding:0;color:inherit}
+.dailyBox .todays{font-size:21px;font-weight:720}
+.dailyBox .startAll{border:0}
+.dailyBox .resumeDaily{font-size:12px;color:var(--gray)}
+.dailyBox .playSong{padding:0 var(--pad);gap:calc(var(--art)*.34)}
+.dailyBox .songTitle small span{white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.dailyBox .songTitle small svg{flex:none}
+.dailyEmpty{display:flex;align-items:center;gap:12px;min-height:112px;color:var(--gray)}
+:root[data-theme=coast] .recommendHead{padding-right:118px;min-height:34px}
+.dailyBox{container-type:inline-size;margin-top:3px}
+.recommendHead,.todays,.startAll,.swapSongs{display:flex;align-items:center}
+.recommendHead{gap:16px;margin-bottom:15px}
+.todays{gap:3px}
+.todays svg{stroke-width:2.4;margin-top:2px;color:var(--gray)}
+.startAll{background:var(--blue);color:#fff;border-radius:50px;font-weight:550;font-size:12px;line-height:1;height:30px;padding:0 14px;gap:5px}
+.startAll:hover{background:#1559eb;box-shadow:0 4px 14px #2266fb35}
+.swapSongs{margin-left:auto;color:var(--gray);font-size:13px;font-weight:500;height:32px}
+.turn{animation:dailyRoll .52s var(--motion)}
+.dailyRail{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:clamp(12px,1.4cqw,22px)}
+.recTile{height:clamp(126px,12.45cqw,169px);--art:clamp(92px,9.25cqw,125px);--pad:clamp(15px,1.6cqw,23px);border-radius:18px;background:linear-gradient(118deg,var(--wash),color-mix(in srgb,var(--wash),white 62%));position:relative;overflow:hidden;isolation:isolate;animation:dailyEnter .48s var(--motion) backwards;animation-delay:calc(var(--n)*42ms)}
+.recTile:before{content:'';position:absolute;inset:0;background:radial-gradient(ellipse at 100% 2%,#fff7,transparent 60%);pointer-events:none}
+.playSong{position:absolute;inset:0;justify-content:flex-start;text-align:left;padding:0 var(--pad);gap:calc(var(--art)*.34);width:100%;outline-offset:-3px}
+.recFrame{width:var(--art);height:var(--art);position:relative;flex:none;isolation:isolate}
+.recFrame .cover{width:100%;height:100%;border-radius:9%;box-shadow:0 7px 15px -4px #1a243a46,0 1px 3px #0002;transition:transform .5s var(--motion)}
+.discBack{position:absolute;inset:3%;transform:translateX(23%);border-radius:50%;background:repeating-radial-gradient(#191921 0px,#191921 .6px,#39393f 1px,#121217 1.7px);box-shadow:0 3px 5px #0002;z-index:-1;transition:transform .5s var(--motion)}
+.discSpin{position:absolute;inset:1%;border-radius:100%;background:conic-gradient(from 110deg,transparent 18%,#ffffff38,transparent 35%,#0005 53%,transparent 63%,#fff5 76%,transparent 86%)}
+.hearing .discSpin{animation:dailySpin 4s linear infinite}
+.songTitle{min-width:0;display:flex;flex-direction:column;align-items:flex-start;gap:3px;flex:1;color:#162234}
+.songTitle b{font-size:clamp(17px,1.74cqw,24px);line-height:1.32;letter-spacing:-.035em;font-weight:690;max-width:calc(100% - 21px)}
+.songTitle>span{font-size:clamp(12px,1.2cqw,16px);font-weight:470;opacity:.73;max-width:100%}
+.songTitle small{display:flex;align-items:center;gap:5px;font-size:clamp(11px,1.02cqw,13px);margin-top:clamp(10px,1.6cqw,24px);line-height:26px;color:inherit;opacity:.69;max-width:calc(100% - 26px)}
+.songTitle>*{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.tileLike,.tilePlay{position:absolute;display:grid;place-items:center;border-radius:50%;right:calc(var(--pad) - 3px);width:32px;height:32px}
+.tileLike{top:calc(var(--pad) - 5px);color:#40536aab}
+.tileLike.loved{color:#f35873}
+.tilePlay{bottom:calc(var(--pad) - 1px);color:#1b283a;background:#fffe;box-shadow:0 3px 12px #2335470d;transition:.28s var(--motion)}
+.recTile .tilePlay svg{margin-left:1px}
+.hearing .tilePlay,.playSong:hover .tilePlay{background:var(--blue);color:white}
+.hearing .discBack{transform:translateX(30%)}
+@media(hover:hover){.playSong:hover .discBack{transform:translateX(30%)}.playSong:hover .cover{transform:translateX(-2px) rotate(-2deg)}.tileLike:hover{background:#fffa}}
+@keyframes dailyRoll{from{transform:rotate(-200deg)}to{transform:none}}
+@keyframes dailyEnter{from{opacity:0;transform:translateY(8px) scale(.99)}to{opacity:1;transform:none}}
+@keyframes dailySpin{to{rotate:360deg}}
+@container(max-width:1020px){
+ .recTile{--art:8.9cqw;--pad:1.3cqw;height:12.2cqw}
+ .songTitle small{font-size:11px;max-width:100%;margin-top:6px}
+ .tileLike{right:5px;top:5px}.tilePlay{inset:auto auto 9% 6.6cqw;width:28px;height:28px}
+}
+@container(max-width:850px){
+ .dailyRail{display:flex;overflow-x:auto;scroll-snap-type:x mandatory;scrollbar-width:none;gap:12px}
+ .recTile{flex:none;width:46%;scroll-snap-align:start;height:119px;--art:89px;--pad:15px}
+ .songTitle small{margin-top:12px}.tilePlay{inset:auto auto 10px 80px}
+ .tileLike{top:8px;right:8px}
+}
+@container(max-width:620px){
+ .recTile{width:clamp(265px,84%,315px);--art:86px;height:116px;border-radius:16px}
+ .songTitle small{margin-top:9px}.songTitle b{font-size:18px}.songTitle>span{font-size:13px}
+ .recommendHead{gap:10px;margin-bottom:10px}.startAll{height:27px;padding:0 11px;font-size:11.5px}
+ .swapSongs{gap:5px;font-size:12px}
+}
+:root[data-mode=dark] .recTile{background:linear-gradient(145deg,color-mix(in srgb,var(--wash) 27%,#0b1525),color-mix(in srgb,var(--wash) 10%,#101726))}
+:root[data-mode=dark] .recTile:before{display:none}
+:root[data-mode=dark] .songTitle,:root[data-mode=dark] .tileLike:not(.loved){color:#fff}
+:root[data-mode=dark] .startAll{background:#367aff}
+@media(prefers-reduced-motion:reduce){.recTile,.discSpin,.turn{animation:none!important}}
+
+@container(max-width:620px){
+ .dailyBox .resumeDaily{display:none}
+ .dailyBox .todays{font-size:17px}
+ .dailyBox .recommendHead{flex-wrap:wrap}
+}
+@media(max-width:700px){:root[data-theme=coast] .recommendHead{padding-right:42px}}
+:root[data-skin-motion=quiet] .dailyBox :is(.turn,.discSpin,.recTile){animation:none}
+
+:root[data-theme=coast] .dailyBox{--blue:#246bfa}
+.dailyBox .tileLike .heart-button[aria-pressed=false]{color:inherit}

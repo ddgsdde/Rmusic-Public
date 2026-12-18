@@ -1,0 +1,12 @@
+{
+  "id": "netease-metadata",
+  "name": "网易云音乐（公开资料）",
+  "version": "0.1.1",
+  "api_version": "1",
+  "core_api": ">=0.1.0,<0.2.0",
+  "runtime": "python>=3.12",
+  "entrypoint": "provider.py",
+  "enabled": true,
+  "license": "GPL-3.0-or-later",
+  "capabilities": ["contract_probe_v1", "artist_profile_v1", "lyric_lookup_v1"]
+}
