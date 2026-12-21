@@ -328,7 +328,7 @@ export interface HostClockCalibration {
 }
 /** Driver timestamps are diagnostics; JS must not perform nanosecond scheduling with these numbers. */
 export interface DeviceClockSample {
-  version:1;epoch:number;source:"wasapi_ticks"|"alsa_frames"|"alsa_native_words"|"asio_frames"|"asio_dsd_bits"|"android_frames"|"core_audio_frames";
+  version:1;epoch:number;source:"wasapi_ticks"|"alsa_frames"|"alsa_native_words"|"asio_frames"|"asio_dsd_bits"|"android_frames"|"core_audio_frames"|"i2s_frames";
   timestamp_domain:"qpc"|"monotonic"|"driver_opaque"|"mach_absolute";counter:number;nominal_frequency_hz:number;
   device_time_ns:number;host_read_before_ns:number;host_read_after_ns:number;running:boolean;
   programme?:{frames:number;sample_rate:number};
@@ -376,6 +376,8 @@ export interface OutputGroupSave {name:string;zone_ids:string[];expected_revisio
 /** Diagnostic snapshot; only Core may copy this into native scheduled-start tokens. */
 export interface GroupPowerStamp {host_id:string;generation:number;wake_generation:number}
 export interface Endpoint {
+  bridge_version?:string;
+  bridge_protocol?:{major:number;minor:number;negotiated:boolean;transport:"media_pull"|"pcm_pull";group:boolean;signal_delta_v1:boolean};
   device_telemetry?:{reported_at_ms:number;model?:string;output_rate_hz?:number;output_bits?:number;channels?:number;slot_bits?:number;buffer_ms?:number;wifi_rssi_dbm?:number;underruns?:number};
   device_volume?:{supported:boolean;value?:number;muted?:boolean;mute_supported?:boolean};
   output_config?:OutputLimits&{device_id?:string;exclusive:boolean;buffer_ms:number;dsd_output?:"disabled"|"dop"|"native";android_mode?:"system"|"usb_bitperfect"|"compatibility"};
@@ -1075,8 +1077,8 @@ export class RMusicClient {
   }
   musicPlaybackPolicy(id:string,signal?:AbortSignal) {return this.request<MusicPlaybackPolicyStatus>(`/library/tracks/${encodeURIComponent(id)}/versions/policy`,{signal});}
   setMusicPlaybackPolicy(id:string,input:{expected_revision:number;policy:MusicPlaybackPolicy},signal?:AbortSignal) {return this.request<{revision:number;policy:MusicPlaybackPolicy;active_streams_unchanged:true}>(`/library/tracks/${encodeURIComponent(id)}/versions/policy`,{method:"PUT",body:JSON.stringify(input),signal});}
-  trackLyrics(id: string, source = "", signal?: AbortSignal, refresh = false) {
-    return this.query<LyricDocument>(`/library/tracks/${encodeURIComponent(id)}/lyrics`, {source:source||undefined,refresh:refresh||undefined}, signal);
+  trackLyrics(id: string, source = "", signal?: AbortSignal, refresh = false, cachedOnly = false) {
+    return this.query<LyricDocument>(`/library/tracks/${encodeURIComponent(id)}/lyrics`, {source:source||undefined,refresh:refresh||undefined,cached_only:cachedOnly||undefined}, signal);
   }
   setTrackLyricSelection(id:string, selection:LyricSelection) {
     return this.put<LyricSelection>(`/library/tracks/${encodeURIComponent(id)}/lyrics`, selection);

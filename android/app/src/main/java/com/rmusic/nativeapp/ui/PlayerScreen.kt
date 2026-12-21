@@ -56,6 +56,8 @@ import com.rmusic.nativeapp.playback.PlaybackSampleElapsed
 import com.rmusic.nativeapp.playback.Playing
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.filter
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -205,6 +207,34 @@ fun PlayerScreen(graph: AppGraph, a: Actions, close: () -> Unit, details: () -> 
             graph.runtime.lyricSelections.collect { if ((it.isEmpty() || it == track.id) && !savingLyric) lyric.reload() }
         }
     }
+    if (track != null && lyric != null && lyricPath != null) LaunchedEffect(lyric, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            graph.runtime.lyricAvailable.filter { it.isEmpty() || it == track.id }.collectLatest {
+                val api = graph.api.value ?: return@collectLatest
+                val revision = lyric.revision
+                delay(120)
+                snapshotFlow { lyric.busy }.first { !it }
+                if (revision != lyric.revision || savingLyric) return@collectLatest
+                val previous = lyric.value
+                if (previous.child("selection").text("source").isNotBlank()) return@collectLatest
+                try {
+                    val next = api.request("$lyricPath?cached_only=true")
+                    val better = withContext(Dispatchers.Default) {
+                        Lyrics.isUpgrade(previous, next, (track.duration * 1000).toLong())
+                    }
+                    if (better && graph.api.value === api && !savingLyric && revision == lyric.revision && previous === lyric.value) {
+                        lyric.value = next
+                        lyric.error = ""
+                        graph.repository.storePage(api, lyricPath, next)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // Keep displaying the previous lyrics if Core went offline.
+                }
+            }
+        }
+    }
     val sampledAt = zone.optLong(PlaybackSampleElapsed,
         remember(zoneId, zone.optLong("updated_at")) { SystemClock.elapsedRealtime() })
     BackHandler(sheet.isBlank(), close)
@@ -267,14 +297,15 @@ fun PlayerScreen(graph: AppGraph, a: Actions, close: () -> Unit, details: () -> 
             } else if (lyric != null) {
                 val active = pager.currentPage
                 val document = lyric.value
-                val lines by key(track.id) {
-                    produceState(emptyList<LyricLine>(), document, track.duration) {
+                val rendered by key(track.id) {
+                    produceState(emptyList<LyricLine>() to 0, document, track.duration) {
                         value = withContext(Dispatchers.Default) {
-                            Lyrics.document(document, (track.duration * 1000).toLong())
+                            Lyrics.document(document, (track.duration * 1000).toLong()) to document.optInt("offset_ms")
                         }
                     }
                 }
-                val offset = lyricOffset + lyric.value.optInt("offset_ms")
+                val (lines, documentOffset) = rendered
+                val offset = lyricOffset + documentOffset
                 val reading = rememberLyricReading(lines, position, playing, offset, lyricClock, sampledAt,
                     wordFrames = !reduced, localPosition = if (isLocal) ({ graph.runtime.position() }) else null)
                 val readingLyrics = active == 1 && !pager.isScrollInProgress
@@ -650,7 +681,15 @@ internal fun rememberLyricReading(
     wordFrames: Boolean, localPosition: (() -> Double)?,
 ): LyricReading {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val reading = remember(remote, lines) { LyricReading((position * 1000).toLong()) }
+    val reading = remember(remote, lines, offset) {
+        val now = SystemClock.elapsedRealtime()
+        val millis = localPosition?.let { (it() * 1000).toLong() } ?: run {
+            remote.report((position * 1000).toLong(), now, playing, sampledAt)
+            remote.at(now)
+        }
+        val at = millis - offset
+        LyricReading(at).also { it.active.intValue = lines.indexAt(at) }
+    }
     val sweepEnds = remember(lines) { lines.map { line -> line.words.maxOfOrNull(LyricWord::sweepEndMillis) ?: -1L } }
     val latestPosition by rememberUpdatedState(position)
     val latestSample by rememberUpdatedState(sampledAt)
@@ -743,7 +782,7 @@ private fun LyricStage(
             return@Column
         }
         BoxWithConstraints(Modifier.fillMaxSize()) {
-            FollowLyric(list, active, .4f, !dragging && !browsing, reduced, listOf(lyricSize, translate, roman, maxHeight))
+            FollowLyric(list, active, .4f, !dragging && !browsing, reduced, listOf(lyricSize, translate, roman, maxHeight, lines))
             LazyColumn(
                 Modifier.fillMaxSize().graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithCache {
                     val mask = Brush.verticalGradient(0f to Color.Transparent, .14f to Color.Black, .84f to Color.Black, 1f to Color.Transparent)
@@ -754,7 +793,7 @@ private fun LyricStage(
                     top = if (timed) maxHeight * .4f else 14.dp, bottom = if (timed) maxHeight * .6f else 14.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                itemsIndexed(lines, key = { i, line -> "${line.millis}:$i" }) { i, line ->
+                itemsIndexed(lines, key = { i, _ -> i }) { i, line ->
                     val isActive = i == active
                     val sweep = isActive || i == reading.outgoing.intValue
                     val wordTiming = line.words.isNotEmpty() && !reduced

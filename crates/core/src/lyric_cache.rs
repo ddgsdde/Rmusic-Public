@@ -5,6 +5,7 @@ use rusqlite::{params,OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::sync::{Arc,Mutex,OnceLock,Weak};
+use tokio::time::{timeout_at, Duration, Instant};
 const MAX_DOCUMENT:usize=1024*1024;
 pub(crate) fn valid_text(text: &str) -> bool {
     text.len() <= MAX_DOCUMENT
@@ -77,7 +78,7 @@ pub async fn set_selection(s: &AppState, t: Track, user: String, choice: Selecti
     if let Some(id) = &choice.recording {
         let source = choice.source.as_deref().filter(|source| *source != "@original")
             .ok_or_else(|| ApiError::bad("请先选择歌词插件"))?;
-        let offered = get_from(s.clone(), t.clone(), Some(source), None, false).await?;
+        let offered = get_from(s.clone(), t.clone(), Some(source), None, Lookup::Normal).await?;
         if !recording_id(id) || !offered["match"]["candidates"].as_array()
             .is_some_and(|choices| choices.iter().any(|item| item["id"] == *id)) {
             return Err(ApiError::bad("该录音不在当前候选中，请重查歌词"));
@@ -105,56 +106,154 @@ fn recording_id(id: &str) -> bool {
 
 fn empty() -> Value { json!({"format":"plain","text":"","source":"local","offset_ms":0}) }
 
-async fn pick(s: &AppState, track: &Track, source: Option<&str>, recording: Option<&str>, force: bool) -> ApiResult<Value> {
-    get_from(s.clone(), track.clone(), source, recording, force).await
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Lookup { Normal, Refresh, Cached }
+
+fn timing_rank(doc: &Value) -> u8 {
+    if doc["word_timing"].as_array().is_some_and(|rows| !rows.is_empty()) { 3 }
+    else if has_timing(doc) { 2 }
+    else if has_content(doc) { 1 }
+    else { 0 }
 }
 
-pub async fn get(s: AppState, t: Track, query: Option<String>, choice: Selection, force: bool) -> ApiResult<Value> {
+async fn pick(s: &AppState, track: &Track, source: Option<&str>, recording: Option<&str>, mode: Lookup) -> ApiResult<Value> {
+    get_from(s.clone(), track.clone(), source, recording, mode).await
+}
+
+pub(crate) async fn get(s: AppState, t: Track, query: Option<String>, choice: Selection, mode: Lookup) -> ApiResult<Value> {
+    // Controllers can stop waiting at 15s. All lookups share one budget;
+    // get_from keeps the shared worker alive to populate the cache after it.
+    let start = Instant::now();
+    let deadline = start + Duration::from_secs(12);
     let explicit = query.as_deref().filter(|source| !source.is_empty());
+    let cache_only = mode == Lookup::Cached;
+    let automatic = explicit.is_none() && choice.source.is_none();
     let default = s.setting("default_lyric_source", Value::Null).await;
     let preferred = explicit.or(choice.source.as_deref()).or(default.as_str());
     let selected_recording = choice.recording.as_deref().filter(|_| preferred == choice.source.as_deref());
     let mut outcome = Value::Null;
-    let mut document = None;
-    if let Some(source) = preferred.filter(|source| *source != "@original") {
-        if !crate::connectors::valid_id(source) { return Err(ApiError::bad("歌词来源无效")); }
-        if available(&s, source).await {
-            match pick(&s, &t, Some(source), selected_recording, force).await {
-                Ok(doc) if has_content(&doc) => { document = Some(doc); }
-                Ok(doc) => {
-                    outcome = doc["match"].clone();
-                    if outcome.is_null() || outcome["status"] == "matched" { outcome = json!({"status":"not_found"}); }
-                }
-                Err(error) => outcome = json!({"status":if error.1.contains("rate_limit"){"rate_limited"}else{"unavailable"}}),
-            }
-        } else if explicit.is_some() || crate::accounts::scope::online_allowed(source) {
-            outcome = json!({"status":"unavailable"});
-        }
-    }
+    let mut doc = empty();
     let mut original_error = None;
-    let mut doc = if let Some(doc) = document {
-        doc
-    } else {
-        match pick(&s, &t, None, None, force).await {
-            Ok(doc) => doc,
-            Err(error) => { original_error = Some(error); empty() },
+    let mut best = 4;
+    let requested = preferred.filter(|source| *source != "@original");
+    if requested.is_some_and(|source| !crate::connectors::valid_id(source)) {
+        return Err(ApiError::bad("歌词来源无效"));
+    }
+    let primary = async {
+        let source = requested?;
+        if !available(&s, source).await {
+            return None;
         }
+        Some(pick(&s, &t, Some(source), selected_recording, mode).await)
     };
-    if !has_content(&doc) && preferred != Some("@original") {
-        let original = t.provider_data["cached_from"]["source"].as_str().unwrap_or(&t.source);
-        let fallback = async {
-            let public = crate::connectors::providers(&s, "lyric_lookup_v1").await;
-            let mut ordered = crate::connectors::ordered_metadata_providers(&s).await;
-            for source in &public { if !ordered.contains(source) { ordered.push(source.clone()); } }
-            for source in ordered.iter().filter(|source| public.contains(source) && source.as_str() != original
-                && preferred != Some(source.as_str()) && crate::accounts::scope::online_allowed(source)) {
-                if let Ok(candidate) = pick(&s, &t, Some(source), None, force).await {
-                    if has_content(&candidate) { return Some(candidate); }
+    let original = pick(&s, &t, None, None, mode);
+    let alternate = async {
+        let native = t.provider_data["cached_from"]["source"].as_str().unwrap_or(&t.source);
+        let public = crate::connectors::providers(&s, "lyric_lookup_v1").await;
+        let mut ordered = crate::connectors::ordered_metadata_providers(&s).await;
+        for source in &public {
+            if !ordered.contains(source) { ordered.push(source.clone()); }
+        }
+        let mut best_candidate = empty();
+        for source in ordered.iter().filter(|source| public.contains(source) && source.as_str() != native
+            && requested != Some(source.as_str()) && crate::accounts::scope::online_allowed(source)) {
+            if let Ok(candidate) = pick(&s, &t, Some(source), None, mode).await {
+                if timing_rank(&candidate) > timing_rank(&best_candidate) { best_candidate = candidate; }
+                if has_timing(&best_candidate) && !cache_only { break; }
+            }
+        }
+        has_content(&best_candidate).then_some(best_candidate)
+    };
+    tokio::pin!(primary, original, alternate);
+    let mut primary_done = requested.is_none();
+    let mut original_done = false;
+    let mut alternate_done = preferred == Some("@original");
+    // Give a cached preference first chance. Only hedge slow automatic
+    // lookups. Never race a manually pinned source or recording.
+    let mut allow_original = primary_done || (cache_only && automatic);
+    let mut allow_alternate = cache_only && automatic;
+    let mut until = deadline;
+    while !(primary_done && original_done && alternate_done) {
+        let (priority, candidate) = tokio::select! {
+            biased;
+            _ = tokio::time::sleep_until(until) => {
+                tracing::warn!(provider = ?preferred, "lyric lookup exceeded response budget");
+                if !has_content(&doc) && outcome.is_null() {
+                    if requested.is_some() {
+                        outcome = json!({"status":"unavailable"});
+                    } else {
+                        original_error = Some(ApiError::bad("歌词仍在加载，请稍后重试"));
+                    }
+                }
+                break;
+            }
+            result = &mut primary, if !primary_done => {
+                primary_done = true;
+                allow_original = true;
+                match result {
+                    Some(Ok(value)) if has_content(&value) => (1, value),
+                    Some(Ok(value)) => {
+                        outcome = value["match"].clone();
+                        if outcome.is_null() || outcome["status"] == "matched" { outcome = json!({"status":"not_found"}); }
+                        continue;
+                    }
+                    Some(Err(error)) => {
+                        outcome = json!({"status":if error.1.contains("rate_limit"){"rate_limited"}else{"unavailable"}});
+                        continue;
+                    }
+                    None => {
+                        if explicit.is_some() || requested.is_some_and(crate::accounts::scope::online_allowed) {
+                            outcome = json!({"status":"unavailable"});
+                        }
+                        continue;
+                    }
                 }
             }
-            None
+            _ = tokio::time::sleep_until(start + Duration::from_millis(180)), if automatic && !allow_original => {
+                allow_original = true;
+                continue;
+            }
+            result = &mut original, if allow_original && !original_done => {
+                original_done = true;
+                allow_alternate = true;
+                match result {
+                    Ok(value) => (2, value),
+                    Err(error) => { original_error = Some(error); continue; }
+                }
+            }
+            _ = tokio::time::sleep_until(start + Duration::from_millis(500)), if automatic && !allow_alternate => {
+                allow_alternate = true;
+                continue;
+            }
+            result = &mut alternate, if allow_alternate && !alternate_done => {
+                alternate_done = true;
+                match result {
+                    Some(value) => (3, value),
+                    None => continue,
+                }
+            }
         };
-        if let Ok(Some(candidate)) = tokio::time::timeout(std::time::Duration::from_secs(8), fallback).await { doc = candidate; }
+        if !has_content(&candidate) { continue; }
+        // Re-read completed entries only. Never start another provider lookup
+        // from a notification. Prefer word timing, then line timing, then source order.
+        if cache_only && automatic {
+            let rank = timing_rank(&candidate);
+            if rank > timing_rank(&doc) || (rank == timing_rank(&doc) && priority < best) {
+                doc = candidate;
+                best = priority;
+            }
+            continue;
+        }
+        if !automatic || has_timing(&candidate) {
+            doc = candidate;
+            break;
+        }
+        // Keep the preferred plain text if no source can supply real timestamps.
+        if priority < best {
+            best = priority;
+            doc = candidate;
+            until = until.min(Instant::now() + Duration::from_secs(2));
+        }
     }
     if !has_content(&doc) && outcome.is_null() {
         if let Some(error) = original_error { return Err(error); }
@@ -162,7 +261,7 @@ pub async fn get(s: AppState, t: Track, query: Option<String>, choice: Selection
     if let Some(source) = preferred.filter(|source| *source != "@original" && crate::accounts::scope::online_allowed(source)) {
         doc["preferred_source"] = json!(source);
     }
-    if !outcome.is_null() {
+    if !outcome.is_null() && best != 1 {
         doc["fallback_reason"] = outcome["status"].clone();
         doc["match"] = outcome;
     }
@@ -171,7 +270,8 @@ pub async fn get(s: AppState, t: Track, query: Option<String>, choice: Selection
         let fallback = s.setting("translation_lyric_source", Value::Null).await;
         if let Some(source) = fallback.as_str().filter(|source| doc["source"] != *source && preferred != Some(*source)) {
             if available(&s, source).await {
-                if let Ok(other) = pick(&s, &t, Some(source), None, force).await {
+                let until = deadline.min(Instant::now() + Duration::from_millis(180));
+                if let Ok(Ok(other)) = timeout_at(until, pick(&s, &t, Some(source), None, mode)).await {
                     if let Some(translation) = super::lyric_alignment::translation(&doc, &other) {
                         doc["translation"] = json!(translation);
                         doc["translation_source"] = json!(source);
@@ -180,7 +280,15 @@ pub async fn get(s: AppState, t: Track, query: Option<String>, choice: Selection
             }
         }
     }
+    // Old plugins also labelled untimed plain text as line-synchronised.
+    if doc["timing_source"] == "line" && !has_timing(&doc) {
+        doc.as_object_mut().unwrap().remove("timing_source");
+    }
     Ok(doc)
+}
+fn has_timing(doc: &Value) -> bool {
+    doc["word_timing"].as_array().is_some_and(|lines| !lines.is_empty())
+        || doc["text"].as_str().is_some_and(super::lyric_alignment::has_line_times)
 }
 fn has_translation(doc: &Value) -> bool {
     doc["translation"].as_str().is_some_and(|text| !text.trim().is_empty())
@@ -207,7 +315,8 @@ async fn release_slots(s: &AppState, track: &Track) -> anyhow::Result<Vec<Value>
     }).await
 }
 
-async fn get_from(s:AppState,t:Track,preferred:Option<&str>,recording:Option<&str>,force:bool)->ApiResult<Value> {
+async fn get_from(s:AppState,t:Track,preferred:Option<&str>,recording:Option<&str>,mode:Lookup)->ApiResult<Value> {
+ let force = mode == Lookup::Refresh;
  let from_public=preferred.is_some();
  let source=preferred.unwrap_or_else(||t.provider_data["cached_from"]["source"].as_str().unwrap_or(&t.source)).to_owned();
  let original=t.provider_data["cached_from"]["track_id"].as_str().unwrap_or(&t.id);
@@ -236,6 +345,7 @@ async fn get_from(s:AppState,t:Track,preferred:Option<&str>,recording:Option<&st
  let recording=recording.map(str::to_owned);
  let saved=if force{None}else{cached(&s,key.clone()).await?};
  if let Some((value,expiry,_))=&saved{if *expiry>chrono::Utc::now().timestamp(){return Ok(value.clone());}}
+ if mode == Lookup::Cached { return Ok(saved.map(|(doc,_,_)|doc).unwrap_or_else(empty)); }
  let lock=gate(format!("{}:{key}",s.core_id));
  if let Some((value,_,true))=saved {
   if let Ok(lease)=lock.try_lock_owned(){tokio::spawn(async move{let _lease=lease;let _=refresh(&s,&key,t,&source,generation,from_public,recording.as_deref(),false).await;});}
@@ -250,6 +360,7 @@ async fn refresh(s:&AppState,key:&str,t:Track,source:&str,generation:i64,from_pu
   if let Some((value,expiry,_))=cached(s,key.into()).await?{if expiry>chrono::Utc::now().timestamp(){return Ok(value);}}
   if let Some(Some(error))=s.provider_misses.lock().await.get(&miss_key){return Err(error);}
  }
+ let track_id = t.id.clone();
  let mut value=if from_public {
    let release_slots=if recording.is_none(){release_slots(s,&t).await?}else{Vec::new()};
    match s.plugin.call(source,"lyric_lookup",json!({"recording":recording,"track":{
@@ -290,7 +401,10 @@ async fn refresh(s:&AppState,key:&str,t:Track,source:&str,generation:i64,from_pu
  let nonempty=has_content(&value);
  let ttl=if nonempty{86400*7}else if from_public && matches!(value["match"]["status"].as_str(),Some("not_found"|"ambiguous")){600}else{60};
  let expires=chrono::Utc::now().timestamp()+ttl;let key=key.to_owned();let source=source.to_owned();
- s.db.run(move|c|{let tx=c.transaction()?;if source!="local"&&!from_public{crate::provider_session::check(&tx,&source,generation)?;}
+ let changed = s.db.run(move|c|{let tx=c.transaction()?;if source!="local"&&!from_public{crate::provider_session::check(&tx,&source,generation)?;}
+  let changed = nonempty && !tx.query_row(
+      "SELECT EXISTS(SELECT 1 FROM lyric_documents WHERE id=?1 AND document=?2)",
+      params![key,document], |r|r.get::<_,bool>(0))?;
   tx.execute("INSERT INTO lyric_documents(id,document,expires,nonempty,size) VALUES(?1,?2,?3,?4,?5) ON CONFLICT(id) DO UPDATE SET document=excluded.document,expires=excluded.expires,nonempty=excluded.nonempty,size=excluded.size",params![key,document,expires,nonempty,document.len() as i64])?;
   // Only automatic lyric copies are bounded; embedded/sidecar originals stay.
   let mut used:i64=tx.query_row("SELECT COALESCE(SUM(size),0) FROM lyric_documents",[],|r|r.get(0))?;
@@ -298,7 +412,11 @@ async fn refresh(s:&AppState,key:&str,t:Track,source:&str,generation:i64,from_pu
   if used>64*1024*1024||count>10000 {
    let rows=tx.prepare("SELECT id,size FROM lyric_documents WHERE id<>?1 ORDER BY expires,id")?.query_map([&key],|r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
    for(id,size)in rows{if used<=64*1024*1024&&count<=10000{break;}tx.execute("DELETE FROM lyric_documents WHERE id=?1",[id])?;used-=size;count-=1;}
-  }tx.commit()?;Ok(())}).await?;Ok(value)
+  }tx.commit()?;Ok(changed)}).await?;
+ // The detached worker can finish after the original HTTP response.
+ // Publish only after commit. Each reader resolves its own account and selection.
+ if changed { s.emit("lyric_available", json!({"track_id":track_id})); }
+ Ok(value)
 }
 #[cfg(test)]mod tests {
  use super::*;

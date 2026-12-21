@@ -41,7 +41,7 @@ import {presentedZones} from "./deviceGroupModel";
 import {ExternalAccountContext} from "./AccountAccess";
 import {PlaybackQueueTracks} from "./PlaybackQueueTracks";
 import {PageMemory} from "./PageMemory";
-import {invalidateCoreLyrics,invalidateTrackLyricSelection,loadLyrics,updateCoreLyricDefault} from "./lyricResource";
+import {notifyLyricAvailable,invalidateCoreLyrics,invalidateTrackLyricSelection,loadLyrics,updateCoreLyricDefault} from "./lyricResource";
 import {AndroidQuality} from "./AndroidQuality";
 import {mobileUI,type MobileUI} from "./mobileAppearance";
 import {transitionPlayer,dismissQueue,useAndroidPlayerSheet} from "./mobileMotion";
@@ -660,7 +660,7 @@ export function App() {
     const onEvent = (event: {type:string;data:unknown}) => {
       if (!current()) return;
       switch(event.type) {
-        case "resync": sync();break;
+        case "resync": notifyLyricAvailable(api);sync();break;
         case "zones":
         case "zones_changed": {
           const data=event.data as {items?:Zone[]};
@@ -692,6 +692,11 @@ export function App() {
           const source=settings?.default_lyric_source;
           if(source===null||typeof source==="string")updateCoreLyricDefault(api,source);
           if(settings?.translation_lyric_source!==undefined)invalidateCoreLyrics(api);
+          break;
+        }
+        case "lyric_available": {
+          const id=(event.data as {track_id?:unknown}|null)?.track_id;
+          if(typeof id==="string"&&id)notifyLyricAvailable(api,id);
           break;
         }
         case "lyric_selection": {
@@ -768,7 +773,7 @@ export function App() {
       }
       register(listen<{type:string;data:unknown}>("native-core-event",({payload:event})=>{
         if(!current()||!presentationVisible())return;
-        if(event.type==="connection_ready"){setOnline(true);sync();}
+        if(event.type==="connection_ready"){setOnline(true);notifyLyricAvailable(api);sync();}
         else if(event.type==="connection_interrupted")setOnline(false);
         else onEvent(event);
       }));
@@ -802,6 +807,7 @@ export function App() {
         ws.onopen=()=>{
           if(!connectedAttempt())return;
           setOnline(true);
+          if(attempt>1)notifyLyricAvailable(api);
           delay=1000;
           sync();
         };
@@ -976,6 +982,7 @@ export function App() {
     if(!event.shiftKey&&event.key==="ArrowLeft"&&zone.track){event.preventDefault();void command("seek",{position:Math.max(0,displayedPosition-5)});return;}
     if(!event.shiftKey&&event.key==="ArrowRight"&&zone.track){event.preventDefault();void command("seek",{position:Math.min(zone.track.duration||Infinity,displayedPosition+5)});return;}
     if(event.key==="m"||event.key==="M"){event.preventDefault();void patchZone({muted:!outputMute(zone,selectedEndpoint).muted});return;}
+    if(zone.endpoint_id.startsWith("group-") && ["ArrowUp","ArrowDown"].includes(event.key))return;
     if(event.key==="ArrowUp"){event.preventDefault();void patchZone({volume:Math.min(1,Math.round((zone.volume+0.05)*100)/100)});return;}
     if(event.key==="ArrowDown"){event.preventDefault();void patchZone({volume:Math.max(0,Math.round((zone.volume-0.05)*100)/100)});return;}
    };
@@ -1022,6 +1029,7 @@ export function App() {
   async function patchZone(patch: Partial<Zone>) {
     if (!zone) return;
     try {
+      if(zone.endpoint_id.startsWith("group-")&&(patch.volume!==undefined||patch.muted!==undefined))return;
       const mode=selectedEndpoint?.output_config?.volume_control;
       const mute=outputMute(zone,selectedEndpoint);
       if (patch.muted!==undefined&&mute.hardware) {

@@ -30,6 +30,7 @@ struct LibraryView: View {
                     }
                     if section == "albums" && store.query.isEmpty {
                         DailyPlaylistSection(store: store, open: openDaily)
+                        DailyPlaylistSection(store: store, open: openDaily, exploration: true)
                         if !store.tracks.isEmpty { albumShelf }
                     }
                     if section == "artists" { MusicSpaceArtistsView(store: store) }

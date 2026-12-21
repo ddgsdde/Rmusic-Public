@@ -61,7 +61,7 @@ async fn bridge_reports_survive_saturated_catalog_readers() {
     let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
     let mut events = f.s.events.subscribe();
     socket.send(Message::Text(json!({
-        "type": "register", "endpoint": { "id": "busy-readers", "kind": "coreaudio" }
+        "type":"register","protocol_version":1,"rbp":{"major":1,"minor":0,"transport":"media_pull"},"endpoint":{"bridge_version":"1.0.0", "id": "busy-readers", "kind": "coreaudio", "capabilities":{"http_pull":true,"playback_instance":true} }
     }).to_string().into())).await.unwrap();
     tokio::time::timeout(Duration::from_secs(2), async {
         while events.recv().await.unwrap()["type"] != "endpoints" {}
@@ -344,7 +344,7 @@ async fn real_bridge_socket_rejects_old_signal_progress_error_and_duplicate_eof(
     let server=tokio::spawn(async move{axum::serve(listener,app).await.unwrap();});
     let mut request=format!("ws://{address}/api/v1/bridge/events").into_client_request().unwrap();request.headers_mut().insert("Authorization",format!("Bearer {}",f.token).parse().unwrap());
     let(mut socket,_)=tokio_tungstenite::connect_async(request).await.unwrap();
-    socket.send(Message::Text(json!({"type":"register","endpoint":{"id":"guarded-bridge","kind":"wasapi","capabilities":{"playback_instance":true}}}).to_string().into())).await.unwrap();
+    socket.send(Message::Text(json!({"type":"register","protocol_version":1,"rbp":{"major":1,"minor":0,"transport":"media_pull"},"endpoint":{"bridge_version":"1.0.0","id":"guarded-bridge","kind":"wasapi","capabilities":{"http_pull":true,"playback_instance":true}}}).to_string().into())).await.unwrap();
     async fn barrier(socket:&mut tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>)->Vec<Value>{
         use futures_util::{SinkExt,StreamExt};use tokio_tungstenite::tungstenite::Message;
         socket.send(Message::Ping(vec![7,8,9].into())).await.unwrap();
@@ -429,8 +429,8 @@ async fn android_buffered_reconnect_keeps_the_cursor_and_yields_to_manual_transp
         let mut request = format!("ws://{address}/api/v1/bridge/events").into_client_request().unwrap();
         request.headers_mut().insert("Authorization", format!("Bearer {}", f.token).parse().unwrap());
         let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
-        socket.send(Message::Text(json!({"type":"register", "endpoint":{"id":"android-buffer-test",
-            "kind":"android", "capabilities":{"playback_instance":true,"buffered_android_resume":true}}}).to_string().into())).await.unwrap();
+        socket.send(Message::Text(json!({"type":"register","protocol_version":1,"rbp":{"major":1,"minor":0,"transport":"media_pull"},"endpoint":{"bridge_version":"1.0.0","id":"android-buffer-test",
+            "kind":"android", "capabilities":{"http_pull":true,"playback_instance":true,"buffered_android_resume":true}}}).to_string().into())).await.unwrap();
         assert_eq!(receive(&mut socket, "registered").await["buffered_android_resume"], true);
         socket
     };

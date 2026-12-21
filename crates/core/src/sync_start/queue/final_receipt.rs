@@ -19,9 +19,15 @@ pub async fn submit(State(s):State<AppState>,a:Auth,Path(group):Path<String>,Jso
     a.require("control")?;request.request_id=uuid::Uuid::parse_str(&request.request_id).map_err(|_|bad())?.to_string();
     if request.endpoint_id.is_empty()||request.endpoint_id.len()>200||request.report.sequence_final.len()>9{return Err(bad());}
     let epoch=durable::epoch_key(&group,&request.report.start);let _zone=s.zone_lock.lock().await;let mut registry=s.sync_starts.lock().await;
-    if registry.jobs.get(&group).is_some_and(|job|durable::epoch_key(&group,&job.members[0].token)==epoch&&(job.active()||job.settle_until.is_some_and(|until|crate::clock::now_ns()<until))){return Err(conflict());}
+    // A paused epoch is still reserved for resume. Acknowledge an identical
+    // durable member final so a small embedded outbox can release its slot.
+    let mut ack_only=false;
+    if let Some(job)=registry.jobs.get(&group).filter(|job|durable::epoch_key(&group,&job.members[0].token)==epoch) {
+        if job.phase=="paused" {ack_only=true;}
+        else if job.active()||job.settle_until.is_some_and(|until|crate::clock::now_ns()<until){return Err(conflict());}
+    }
     let now=chrono::Utc::now().timestamp_millis();let hash=crate::auth::hash(&serde_json::to_string(&request).map_err(anyhow::Error::from)?);let gid=group.clone();let eid=epoch.clone();
-    let applied=s.db.run(move|c|Ok(settle(c,&gid,&eid,&a.id,&request,&hash,now))).await??;
+    let applied=s.db.run(move|c|Ok(settle(c,&gid,&eid,&a.id,&request,&hash,now,ack_only))).await??;
     if applied.changed {
         if let Some(job)=registry.jobs.get_mut(&group){if let Some(q)=&mut job.queue{for (index,delta) in &applied.increments{*q.credited.entry(*index).or_default()+=delta;}}
             if durable::epoch_key(&group,&job.members[0].token)==epoch {for member in &mut job.members{if applied.public["members"].as_array().is_some_and(|rows|rows.iter().any(|m|m["endpoint_id"]==member.zone.endpoint_id&&m["final_report_received"]==true)){member.final_report=true;}}}
@@ -33,7 +39,7 @@ pub async fn submit(State(s):State<AppState>,a:Auth,Path(group):Path<String>,Jso
 fn maxima(tx:&Transaction<'_>,epoch:&str,index:usize)->anyhow::Result<(f64,f64,bool)> {
     let (seconds,position,ended)=tx.query_row("SELECT COALESCE(MAX(CASE WHEN sample_rate>0 THEN 1.0*frames/sample_rate ELSE 0 END),0),COALESCE(MAX(position),0),MIN(ended) AND COUNT(*)=(SELECT json_array_length(data,'$.members') FROM sync_output_epochs WHERE id=?1) FROM sync_output_sources WHERE epoch_id=?1 AND queue_index=?2",params![epoch,index as i64],|r|Ok((r.get(0)?,r.get(1)?,r.get::<_,Option<bool>>(2)?.unwrap_or(false))))?;Ok((seconds,position,ended))
 }
-fn settle(c:&mut Connection,group:&str,epoch:&str,account:&str,request:&Request,hash:&str,now:i64)->ApiResult<Applied> {
+fn settle(c:&mut Connection,group:&str,epoch:&str,account:&str,request:&Request,hash:&str,now:i64,ack_only:bool)->ApiResult<Applied> {
     let tx=c.transaction()?;let r=&request.report;
     let header:Option<String>=tx.query_row("SELECT data FROM sync_output_epochs WHERE id=?1 AND group_id=?2",params![epoch,group],|row|row.get(0)).optional()?;let mut header:Value=serde_json::from_str(&header.ok_or_else(ApiError::missing)?).map_err(anyhow::Error::from)?;
     let mut rows={let mut q=tx.prepare("SELECT playback_id,queue_index,grant,frames,sample_rate,position,ended,account_id FROM sync_output_sources WHERE epoch_id=?1 AND endpoint_id=?2 ORDER BY queue_index")?;let raw=q.query_map(params![epoch,request.endpoint_id],|r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)? as usize,r.get::<_,String>(2)?,r.get::<_,i64>(3)? as u64,r.get::<_,u32>(4)?,r.get::<_,f64>(5)?,r.get::<_,bool>(6)?,r.get::<_,String>(7)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -62,10 +68,15 @@ fn settle(c:&mut Connection,group:&str,epoch:&str,account:&str,request:&Request,
         if previous.is_some_and(|index|row.index!=index+1)||offset+1<r.sequence_final.len()&&!source.ended||row.grant["track"]["id"]!=source.track_id||!source.position.is_finite()||source.frames<row.frames||row.rate>0&&row.rate!=rate||source.position+epsilon<row.position||row.ended&&!source.ended{return Err(bad());}
         let seconds=source.frames as f64/rate.max(1) as f64;let delta=(source.frames-row.frames) as f64/rate.max(1) as f64;let tolerance=2./rate.max(1) as f64;
         if unreleased&&(source.frames>0||source.position!=base)||!unreleased&&(((source.position-base)-seconds).abs()>seconds*0.0005+tolerance||((source.position-row.position)-delta).abs()>delta*0.0005+tolerance)||source.frames==row.frames&&(source.position-row.position).abs()>epsilon{return Err(bad());}
+        if ack_only && (source.frames!=row.frames || source.ended!=row.ended) {return Err(conflict());}
         changes.insert(row.index,maxima(&tx,epoch,row.index)?.0);row.frames=source.frames;row.rate=rate;row.position=row.position.max(source.position);row.ended=source.ended;first.get_or_insert(row.index);previous=Some(row.index);
     }
     if !unreleased&&(first.is_none_or(|index|index>current)||previous.is_none_or(|index|index<current)){return Err(bad());}
     if rows.iter().try_fold(0u64,|sum,row|sum.checked_add(row.frames))!=Some(r.programme_frames_played){return Err(bad());}
+    if ack_only {
+        if member["final_report_received"]!=true {return Err(conflict());}
+        return Ok(Applied{increments:BTreeMap::new(),public:Value::Null,changed:false});
+    }
     for row in &rows {if changes.contains_key(&row.index){tx.execute("UPDATE sync_output_sources SET frames=?4,sample_rate=?5,position=?6,ended=?7,updated_at=?8 WHERE epoch_id=?1 AND endpoint_id=?2 AND playback_id=?3",params![epoch,request.endpoint_id,row.playback,i64::try_from(row.frames).map_err(|_|bad())?,row.rate,row.position,row.ended,now])?;}}
     let mut increments=BTreeMap::new();
     for (index,before) in changes {

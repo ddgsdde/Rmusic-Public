@@ -213,3 +213,14 @@ private func fixtureJSON(_ string: String) throws -> JSONValue {
   #expect(promoted["extra_eq"] == .null)
   #expect(promoted["modules"].array.compactMap(\.string) == ["eq","gain"])
 }
+
+@Test func groupRequestsUseCoreBridgeAgreement() throws {
+  let eligible = try fixtureJSON(#"{"kind":"embedded","online":true,"bridge_protocol":{"major":1,"negotiated":true,"transport":"media_pull","group":true}}"#)
+  let single = try fixtureJSON(#"{"kind":"alsa","online":true,"bridge_protocol":{"major":1,"negotiated":true,"transport":"pcm_pull","group":false}}"#)
+  let offline = try fixtureJSON(#"{"kind":"embedded","online":false,"bridge_protocol":{"major":1,"negotiated":true,"transport":"media_pull","group":true}}"#)
+  let pcm = try fixtureJSON(#"{"kind":"embedded","online":true,"bridge_protocol":{"major":1,"negotiated":true,"transport":"pcm_pull","group":true}}"#)
+  #expect(GroupRequest.eligible(pcm))
+  #expect(GroupRequest.eligible(eligible))
+  #expect(!GroupRequest.eligible(single))
+  #expect(!GroupRequest.eligible(offline))
+}

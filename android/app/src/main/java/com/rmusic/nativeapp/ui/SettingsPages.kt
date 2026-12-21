@@ -243,6 +243,9 @@ fun DevicesPage(graph: AppGraph, a: Actions, localOnly: Boolean = false) {
                     Icon(Icons.Rounded.Speaker, null)
                     Column(Modifier.weight(1f).padding(start = 12.dp)) {
                         Text(z.playbackName(graph), style = MaterialTheme.typography.titleMedium)
+                        endpoint?.text("bridge_version")?.takeIf { it.isNotBlank() }?.let {
+                            Text("网桥 v$it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                         Text(
                             if (online) z.child("track").text("title", "未播放") else "离线",
                             color = MaterialTheme.colorScheme.onSurfaceVariant,

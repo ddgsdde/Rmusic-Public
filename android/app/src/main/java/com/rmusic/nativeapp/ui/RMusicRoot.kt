@@ -457,6 +457,7 @@ private fun AppShell(
                                     "folder" -> Column(Modifier.padding(horizontal = 20.dp)) { LibraryFolders(graph, actions, page.id, page.path) }
                                     "track-detail" -> TrackDetails(graph, page, actions)
                                     "daily" -> DailyPage(graph, actions)
+                                    "explore" -> DailyPage(graph, actions, page.id.toIntOrNull() ?: 40)
                                     "devices" -> DevicesPage(graph, actions)
                                     "profile" -> ProfilePage(graph, actions)
                                     "appearance" -> AppearancePage(theme, reduced, onTheme, onMotion)
@@ -519,6 +520,7 @@ private fun routeTitle(kind: String) = when (kind) {
     "artist" -> "艺人"
     "track-detail" -> "歌曲资料"
     "daily" -> "今日私享歌单"
+    "explore" -> "歌曲探索"
     "devices" -> "播放设备与同步组"
     "groups" -> "设备组合"
     "appearance" -> "外观"

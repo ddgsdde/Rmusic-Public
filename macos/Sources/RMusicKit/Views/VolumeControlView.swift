@@ -26,6 +26,10 @@ struct VolumeControlView: View {
         }
     }
     var body: some View {
+        if store.isVolumeGroup { GroupVolumeButton(store: store) }
+        else { individual }
+    }
+    private var individual: some View {
         HStack(spacing: 8) {
             Menu {
                 Text(store.volumeLabel)

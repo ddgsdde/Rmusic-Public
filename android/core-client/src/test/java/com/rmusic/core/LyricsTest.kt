@@ -5,6 +5,19 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class LyricsTest {
+    @Test fun lateLyricsUpgradeOnlyAutomaticSelectionsAndKeepBetterTiming() {
+        val plain = json("text" to "First", "source" to "local")
+        val timed = json("text" to "[00:01]First", "source" to "applemusic")
+        val words = JSONObject("""{"text":"[00:01]First","source":"qqmusic","word_timing":[{"time":1,"text":"First",
+            "words":[{"text":"First","time":1,"duration":1}]}]}""")
+        assertTrue(Lyrics.isUpgrade(plain, timed, 20000))
+        assertTrue(Lyrics.isUpgrade(timed, words, 20000))
+        assertFalse(Lyrics.isUpgrade(words, timed, 20000))
+        assertFalse(Lyrics.isUpgrade(timed, JSONObject(), 20000))
+        timed.put("selection", json("source" to "applemusic"))
+        assertFalse(Lyrics.isUpgrade(timed, words, 20000))
+    }
+
     @Test
     fun syncedClearEndsStretchedQrcBeforeTheNextVerse() {
         val doc = JSONObject("""{"translation":"[00:57.17]译文\n[00:58.86]\n[02:24.22]下一句",

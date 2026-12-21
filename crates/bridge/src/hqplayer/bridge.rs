@@ -181,9 +181,10 @@ async fn session(profile:&ConnectionProfile,token:&str,endpoint_id:&str,name:&st
     let mut url=profile.endpoint("api/v1/bridge/events")?;url.set_scheme(if url.scheme()=="https"{"wss"}else{"ws"}).map_err(|_|anyhow::anyhow!("invalid bridge URL"))?;
     let mut request=url.as_str().into_client_request()?;request.headers_mut().insert("Authorization",format!("Bearer {token}").parse()?);
     let(mut socket,_)=connect_async_tls_with_config(request,None,false,Some(Connector::Rustls(profile.tls_config()?))).await?;
-    socket.send(Message::Text(json!({"type":"register","protocol_version":1,"endpoint":{"id":endpoint_id,"name":name,"kind":"hqplayer","online":true,"verified":false,
+    socket.send(Message::Text(json!({"type":"register","protocol_version":1,"rbp":{"major":1,"minor":0,"transport":"media_pull"},"endpoint":{"bridge_version":env!("CARGO_PKG_VERSION"),"id":endpoint_id,"name":name,"kind":"hqplayer","online":true,"verified":false,
         "capabilities":{"http_pull":true,"playback_instance":true,"media_url_api_relative":true,"dsp":false,"transitions":false,"strict_sync":false,"gapless":false,"volume":range.enabled,"seek_resolution_seconds":1,"hqplayer_control":"xml-tcp","media_path":if target.local(){"verified_loopback_proxy"}else{"direct_core_url"}}}}).to_string().into())).await?;
-    eprintln!("HQPlayer bridge connected: {name} ({endpoint_id})");
+    let mut registered = false;
+    let mut handshake = rmusic_remote::bridge_protocol::SignalEncoder::default();
     let(sender,receiver)=watch::channel(Desired::default());let(reports,mut events)=mpsc::channel(64);let worker_reports=reports.clone();
     let target=target.clone();let selected=profile.clone();let worker_owned=owned.clone();
     let mut task=tokio::spawn(async move{if let Err(error)=worker(target,selected,receiver,worker_reports.clone(),worker_owned,client,range).await{let _=worker_reports.send(WorkerEvent::Failed(error.to_string())).await;}});
@@ -198,7 +199,14 @@ async fn session(profile:&ConnectionProfile,token:&str,endpoint_id:&str,name:&st
         },
         message=socket.next()=>{
             let text=match message.context("core closed HQPlayer bridge")??{Message::Text(text)=>text,Message::Ping(data)=>{socket.send(Message::Pong(data)).await?;continue;},Message::Close(_)=>bail!("core closed HQPlayer bridge"),_=>continue};
-            let value:Value=serde_json::from_str(&text)?;let command=value.get("command").unwrap_or(&value);let kind=command["type"].as_str().unwrap_or("");
+            let value:Value=serde_json::from_str(&text)?;let command=value.get("command").unwrap_or(&value);
+                if command["type"] == "registered" {
+                    handshake.registered(command,endpoint_id).map_err(anyhow::Error::msg)?;
+                    registered = true;
+                } else if !registered || command["type"] == "register_error" {
+                    anyhow::bail!("RBP registration required")
+                }
+            let kind=command["type"].as_str().unwrap_or("");
             let mut desired=sender.borrow().clone();match desired.command(kind,command,profile){
                 Ok(true)=>{sender.send_replace(desired);},Ok(false)=>{},Err(error)=>{
                     if kind=="play"{desired.generation+=1;desired.track=None;sender.send_replace(desired);}

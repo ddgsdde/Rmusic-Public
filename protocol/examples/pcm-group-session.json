@@ -1,0 +1,235 @@
+{
+  "prepare_start": {
+    "type": "prepare_start",
+    "endpoint_id": "speaker-example",
+    "zone_id": "zone-speaker",
+    "playback_id": "00000000-0000-4000-a000-000000000011",
+    "track": {
+      "id": "track-A",
+      "duration": 120
+    },
+    "position": 0,
+    "group_queue": true,
+    "measured_version": 2,
+    "volume": 1,
+    "muted": false,
+    "start": {
+      "version": 1,
+      "plan_id": "00000000-0000-4000-a000-000000000004",
+      "generation": 8,
+      "core_clock_id": "00000000-0000-4000-a000-000000000001",
+      "host_clock_id": "00000000-0000-4000-a000-000000000003",
+      "expires_host_ns": 40000000000
+    },
+    "min_buffer_frames": 7200,
+    "stream_epoch": 101,
+    "start_frame": 0,
+    "stream": {
+      "path": "api/v1/native-pcm/track-A?ticket=EXAMPLE101&core_render=true&stream_epoch=101&rate=48000&bits=16&channels=2&start=0",
+      "rate_hz": 48000,
+      "bits": 16,
+      "channels": 2,
+      "format": "s16le"
+    }
+  },
+  "prepare_request": {
+    "endpoint_id": "speaker-example",
+    "track_id": "track-A",
+    "playback_id": "00000000-0000-4000-a000-000000000011",
+    "measured_version": 2
+  },
+  "prepare_response": {
+    "accepted": true,
+    "plan_id": "00000000-0000-4000-a000-000000000005",
+    "group_start_id": "00000000-0000-4000-a000-000000000004",
+    "from_playback_id": "00000000-0000-4000-a000-000000000011",
+    "items": [
+      {
+        "track": {
+          "id": "track-A",
+          "duration": 120
+        },
+        "playback_id": "00000000-0000-4000-a000-000000000012",
+        "stream_epoch": 102,
+        "start_frame": 0,
+        "stream": {
+          "path": "api/v1/native-pcm/track-A?ticket=EXAMPLE102&core_render=true&stream_epoch=102&rate=48000&bits=16&channels=2&start=0",
+          "rate_hz": 48000,
+          "bits": 16,
+          "channels": 2,
+          "format": "s16le"
+        }
+      }
+    ],
+    "has_more": false,
+    "refresh": false,
+    "continuous_recovery": false,
+    "measured_version": 2
+  },
+  "ready": {
+    "type": "start_state",
+    "version": 1,
+    "endpoint_id": "speaker-example",
+    "zone_id": "zone-speaker",
+    "core_playback_id": "00000000-0000-4000-a000-000000000011",
+    "start": {
+      "version": 1,
+      "plan_id": "00000000-0000-4000-a000-000000000004",
+      "generation": 8,
+      "core_clock_id": "00000000-0000-4000-a000-000000000001",
+      "host_clock_id": "00000000-0000-4000-a000-000000000003",
+      "expires_host_ns": 40000000000
+    },
+    "phase": "ready",
+    "final": false,
+    "measured_version": 2,
+    "sample_rate": 48000,
+    "programme_frames_played": 0,
+    "buffered_frames": 14400,
+    "gate": {
+      "phase": "ready",
+      "expires_host_ns": 40000000000,
+      "ready_host_ns": 36000000000,
+      "deadline_host_ns": 0,
+      "released_host_ns": 0
+    }
+  },
+  "commit_start": {
+    "type": "commit_start",
+    "zone_id": "zone-speaker",
+    "playback_id": "00000000-0000-4000-a000-000000000011",
+    "start": {
+      "version": 1,
+      "plan_id": "00000000-0000-4000-a000-000000000004",
+      "generation": 8,
+      "core_clock_id": "00000000-0000-4000-a000-000000000001",
+      "host_clock_id": "00000000-0000-4000-a000-000000000003",
+      "expires_host_ns": 40000000000
+    },
+    "deadline_host_ns": 36500000000
+  },
+  "released": {
+    "type": "start_state",
+    "version": 1,
+    "endpoint_id": "speaker-example",
+    "zone_id": "zone-speaker",
+    "core_playback_id": "00000000-0000-4000-a000-000000000011",
+    "start": {
+      "version": 1,
+      "plan_id": "00000000-0000-4000-a000-000000000004",
+      "generation": 8,
+      "core_clock_id": "00000000-0000-4000-a000-000000000001",
+      "host_clock_id": "00000000-0000-4000-a000-000000000003",
+      "expires_host_ns": 40000000000
+    },
+    "phase": "released",
+    "final": false,
+    "measured_version": 2,
+    "sample_rate": 48000,
+    "programme_frames_played": 0,
+    "buffered_frames": 14400,
+    "gate": {
+      "phase": "released",
+      "expires_host_ns": 40000000000,
+      "ready_host_ns": 36000000000,
+      "deadline_host_ns": 36500000000,
+      "released_host_ns": 36500000000
+    }
+  },
+  "clock": {
+    "type": "clock",
+    "endpoint_id": "speaker-example",
+    "zone_id": "zone-speaker",
+    "host_clock_id": "00000000-0000-4000-a000-000000000003",
+    "host_clock_basis": "monotonic",
+    "monotonic_ns": 36750003000,
+    "device_clock": {
+      "version": 1,
+      "epoch": 2,
+      "source": "i2s_frames",
+      "timestamp_domain": "monotonic",
+      "counter": 60000,
+      "nominal_frequency_hz": 48000,
+      "device_time_ns": 36750000000,
+      "host_read_before_ns": 36749999000,
+      "host_read_after_ns": 36750001000,
+      "running": true,
+      "programme": {
+        "frames": 12000,
+        "sample_rate": 48000
+      }
+    },
+    "programme_clock": {
+      "version": 1,
+      "device_epoch": 2,
+      "device_counter": 60000,
+      "output_frame": 12000,
+      "source_frames": 12000,
+      "sample_rate": 48000,
+      "track_id": "track-A",
+      "core_playback_id": "00000000-0000-4000-a000-000000000011",
+      "position": 0.25
+    }
+  },
+  "state": {
+    "type": "state",
+    "endpoint_id": "speaker-example",
+    "zone_id": "zone-speaker",
+    "track_id": "track-A",
+    "core_playback_id": "00000000-0000-4000-a000-000000000011",
+    "status": "playing",
+    "measured_version": 2,
+    "frames": 12000,
+    "sample_rate": 48000,
+    "position": 0.25
+  },
+  "cancel_start": {
+    "type": "cancel_start",
+    "zone_id": "zone-speaker",
+    "playback_id": "00000000-0000-4000-a000-000000000011",
+    "start": {
+      "version": 1,
+      "plan_id": "00000000-0000-4000-a000-000000000004",
+      "generation": 8,
+      "core_clock_id": "00000000-0000-4000-a000-000000000001",
+      "host_clock_id": "00000000-0000-4000-a000-000000000003",
+      "expires_host_ns": 40000000000
+    }
+  },
+  "final": {
+    "type": "start_state",
+    "version": 1,
+    "endpoint_id": "speaker-example",
+    "zone_id": "zone-speaker",
+    "core_playback_id": "00000000-0000-4000-a000-000000000011",
+    "start": {
+      "version": 1,
+      "plan_id": "00000000-0000-4000-a000-000000000004",
+      "generation": 8,
+      "core_clock_id": "00000000-0000-4000-a000-000000000001",
+      "host_clock_id": "00000000-0000-4000-a000-000000000003",
+      "expires_host_ns": 40000000000
+    },
+    "phase": "cancelled",
+    "final": true,
+    "measured_version": 2,
+    "sample_rate": 48000,
+    "programme_frames_played": 12000,
+    "gate": {
+      "phase": "released",
+      "expires_host_ns": 40000000000,
+      "ready_host_ns": 36000000000,
+      "deadline_host_ns": 36500000000,
+      "released_host_ns": 36500000000
+    },
+    "sequence_final": [
+      {
+        "playback_id": "00000000-0000-4000-a000-000000000011",
+        "track_id": "track-A",
+        "position": 0.25,
+        "frames": 12000,
+        "ended": false
+      }
+    ]
+  }
+}

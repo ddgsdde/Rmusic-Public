@@ -1,0 +1,4 @@
+[
+  {"type":"clock_probe","version":1,"endpoint_id":"speaker-example","core_clock_id":"00000000-0000-4000-a000-000000000001","probe_id":"00000000-0000-4000-a000-000000000002","t1_ns":20000000000},
+  {"type":"clock_reply","version":1,"endpoint_id":"speaker-example","core_clock_id":"00000000-0000-4000-a000-000000000001","host_clock_id":"00000000-0000-4000-a000-000000000003","probe_id":"00000000-0000-4000-a000-000000000002","t1_ns":20000000000,"t2_ns":35002000000,"t3_ns":35002100000}
+]

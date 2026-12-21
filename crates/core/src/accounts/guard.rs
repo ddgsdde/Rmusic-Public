@@ -8,7 +8,7 @@ fn allowed(path:&str,method:&str)->bool{
  if v.first()==Some(&"portable")&&v.len()==3{return matches!((v[2],method),("state","PUT"|"DELETE")|("ack","POST"));}
  if matches!(path,"/recommendations/radio"|"/recommendations/similar"){return method=="POST";}
  if path.starts_with("/recommendations/feedback/"){return method=="PUT";}
- if matches!(path,"/recommendations/discover"|"/recommendations/daily"|"/recommendations/settings"){return matches!(method,"GET"|"HEAD");}
+ if matches!(path,"/recommendations/discover"|"/recommendations/explore"|"/recommendations/daily"|"/recommendations/settings"){return matches!(method,"GET"|"HEAD");}
  if path=="/connection-info" {return matches!(method,"GET"|"HEAD");}
  if path=="/auth/sessions/current-device"{return method=="PUT";}
  if path.starts_with("/auth/sessions/"){return method=="DELETE";}

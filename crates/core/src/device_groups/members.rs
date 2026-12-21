@@ -49,7 +49,7 @@ pub async fn edit(State(s):State<AppState>,a:Auth,Path(id):Path<String>,Json(mut
         let mut logical=s.zones.read().await.get(&g.zone_id).cloned().ok_or_else(ApiError::missing)?;
         logical.name=input.name.clone();logical.status=if logical.track.is_some(){"paused"}else{"stopped"}.into();logical.playback_id=None;
         let removed:Vec<String>=g.zone_ids.iter().filter(|id|!input.zone_ids.contains(id)).cloned().collect();
-        g.name=input.name;g.zone_ids=input.zone_ids;g.revision+=1;g.controller=a.session_hash.clone();
+        g.name=input.name;g.zone_ids=input.zone_ids;g.delays.retain(|id,_|g.zone_ids.contains(id));g.revision+=1;g.controller=a.session_hash.clone();
         if !g.zone_ids.contains(&g.source_zone_id){g.source_zone_id=g.zone_ids[0].clone();}
         g.phase="editing".into();g.error=None;
         let saved=g.clone();let next=logical.clone();let added=incoming.clone();

@@ -136,9 +136,10 @@ def file_type(name: str):
 
 def lyric_line_document(result) -> dict:
     text = line_lyrics(result.lyric)
-    return {"format": "lrc" if re.search(r"\[\d+:\d+", text) else "plain",
+    timed = re.search(r"\[\d+:\d+(?:[.:]\d+)?\]", text)
+    return {"format": "lrc" if timed else "plain",
             "text": text, "translation": line_lyrics(result.trans), "romanization": line_lyrics(result.roma),
-            "offset_ms": 0, "source": "qqmusic", "timing_source": "line"}
+            "offset_ms": 0, "source": "qqmusic", **({"timing_source": "line"} if timed else {})}
 
 
 class ProviderError(Exception):

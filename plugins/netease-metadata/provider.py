@@ -40,6 +40,18 @@ def same_edition(song, track):
             and abs((song.get("duration") or 0) / 1000 - track["duration"]) <= 2)
 
 
+def same_lyric_edition(song, track):
+    if same_edition(song, track):
+        return True
+    # Apple adds " - Single" to a self-titled single. Keep all other
+    # edition markers (Live, Remix, EP, etc.) and the full credit check.
+    album = (track.get("album") or "").strip()
+    suffix = " - Single"
+    return (album.endswith(suffix)
+            and normalized(album[:-len(suffix)]) == normalized(track["title"])
+            and same_edition(song, track | {"album": album[:-len(suffix)]}))
+
+
 def artist_aliases(artist):
     return {normalized(name) for name in [artist.get("name"), *(artist.get("alias") or [])] if name}
 
@@ -60,7 +72,7 @@ def lyric_lookup(params):
             people = song.get("artists") or []
             names = {normalized(credit) for credit in credits}
             assignments = [artist_aliases(person) & names for person in people]
-            if (song.get("id") and same_edition(song, track) and len(people) == len(names)
+            if (song.get("id") and same_lyric_edition(song, track) and len(people) == len(names)
                     and all(len(assignment) == 1 for assignment in assignments)
                     and set().union(*assignments) == names):
                 matches[str(song["id"])] = song

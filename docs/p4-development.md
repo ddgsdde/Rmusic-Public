@@ -1,5 +1,7 @@
 # R-Music 播放器开发入口
 
+家庭网络请按 [RBP 1.0](../protocol/README.md) 注册。P4/C5 可以先实现 [PCM 单音区](embedded-bridge.md)，再按 [PCM 组合](../protocol/pcm-groups.md) 增加同步，沿用 pcm_pull。
+
 这份源码包含 Android 原生客户端、Core、网桥参考实现及协议测试。家庭 Wi-Fi 模式可先用模拟端点验证。P4/C5 固件、PCB、手机 Wi-Fi Aware 传输与自动网络切换仍待开发。
 
 ## 从哪里开始

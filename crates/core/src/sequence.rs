@@ -302,6 +302,14 @@ pub async fn prepare(
         if zone.track.as_ref().is_some_and(|track|track.bit_depth==1){return Err(ApiError::bad("双时间变速协议仅支持 PCM"));}
         if !s.endpoints.read().await.get(&v.endpoint_id).is_some_and(|e|e["capabilities"]["measured_listens_v2"]==true){return Err(ApiError::bad("端点未声明双时间听音记录能力"));}
     }
+    let pcm = if s.endpoints.read().await.get(&v.endpoint_id).is_some_and(rmusic_remote::bridge_protocol::pcm_endpoint) {
+        // Ordinary PCM playback never grants original-media tickets.
+        let (group_id, _) = group.as_ref().ok_or_else(ApiError::forbidden)?;
+        let (generation, format) = crate::sync_start::queue::pcm_context(
+            &s, group_id, &id, &v.endpoint_id, &v.playback_id, &v.track_id
+        ).await.ok_or_else(ApiError::forbidden)?;
+        Some((group_id.clone(),generation,format))
+    } else { None };
     let playback=v.playback_id.clone();
     let enrolled=s.db.run(move|c|Ok(c.query_row("SELECT timing_version FROM listen_claims WHERE playback_id=?1",[playback],|r|r.get::<_,u32>(0)).optional()?)).await?;
     if enrolled.is_some_and(|stored|stored!=version){return Err(ApiError::bad("本播放实例已绑定另一听音记录版本"));}
@@ -351,6 +359,14 @@ pub async fn prepare(
         playback_context.radio_from=slot.radio_from;
         let queue=slot.queue.as_deref().unwrap_or(&zone.queue);
         let album=crate::loudness::album_measurement(&s,&playback_context,track,slot.index,queue).await?;
+        if let Some((group, generation, format)) = &pcm {
+            let mut item = json!({"playback_id":slot.playback_id,"track":{"id":track.id,"duration":track.duration}});
+            let recipe = crate::render_media::Recipe::new(&zone, album)?;
+            crate::embedded_bridge::attach_stream(&s,&mut item,&zone,track,recipe,*format,Some((group.clone(), *generation))).await?;
+            slot.album_loudness=album.is_some();
+            items.push(item);
+            continue;
+        }
         let media_path=crate::render_media::path_with_album(&s,&zone,track,Some(a.session_hash.clone()),album).await?;
         let mut projection=json!(track);
         crate::loudness::present_album(&mut projection,album);

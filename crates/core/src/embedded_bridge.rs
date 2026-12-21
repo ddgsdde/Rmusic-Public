@@ -1,4 +1,4 @@
-//! Opt-in single-stream PCM transport. Device telemetry is independent of playback.
+//! Ticketed PCM for single outputs and scheduled groups. Device telemetry is independent of playback.
 use crate::{
     error::{ApiError, ApiResult},
     models::{Track, Zone},
@@ -12,8 +12,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::mpsc;
 
 #[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
-struct Format {
-    rate_hz: u32,
+pub(crate) struct Format {
+    pub(crate) rate_hz: u32,
     bits: u16,
     channels: u16,
 }
@@ -181,15 +181,33 @@ pub(crate) fn register(endpoint: &mut Value) -> ApiResult<bool> {
     ] {
         caps[key] = json!(true);
     }
-    // v1 only implements ordinary, single-zone commands.
+    // A partial implementation cannot accept scheduled commands, including
+    // direct /sync/starts calls. Never infer support from the firmware version.
+    let group = rmusic_remote::bridge_protocol::group_contract(endpoint);
+    let caps = &mut endpoint["capabilities"];
     for key in [
         "continuous_pcm",
-        "continuous_recovery",
-        "strict_sync",
-        "gapless",
+        "scheduled_start_v1",
+        "scheduled_queue_v1",
+        "group_output_v2",
+        "group_output_final_v2",
+        "programme_clock_v1",
         "measured_listens_v2",
         "host_clock_v1",
         "device_clock_v1",
+    ] {
+        if !group {
+            caps[key] = json!(false);
+        }
+    }
+    for key in [
+        "programme_clock_v2",
+        "group_rate_lease_v1",
+        "pcm_rate_adjustment_v1",
+        "continuous_recovery",
+        "strict_sync",
+        "gapless",
+        "continuous_queue_refresh",
     ] {
         caps[key] = json!(false);
     }
@@ -201,6 +219,7 @@ pub(crate) fn register(endpoint: &mut Value) -> ApiResult<bool> {
 
 #[derive(Clone)]
 pub(crate) struct Grant {
+    group: Option<(String, u64)>,
     endpoint: String,
     zone: String,
     playback: String,
@@ -233,6 +252,30 @@ impl Grant {
             return Err(ApiError::forbidden());
         }
         let _lock = s.zone_lock.lock().await;
+        if let Some((plan, generation)) = &self.group {
+            // During pre-roll the public zone is still stopped. Only the live
+            // schedule may authorize a reserved occurrence, never the track ID alone.
+            let context = crate::sync_start::queue::pcm_context(
+                s,
+                plan,
+                &self.zone,
+                &self.endpoint,
+                &self.playback,
+                id,
+            )
+            .await;
+            if context != Some((*generation, self.format))
+                || !s
+                    .bridge_owners
+                    .read()
+                    .await
+                    .get(&self.endpoint)
+                    .is_some_and(|v| v == owner)
+            {
+                return Err(ApiError::forbidden());
+            }
+            return Ok(());
+        }
         let active = s.zones.read().await.get(&self.zone).is_some_and(|z| {
             z.endpoint_id == self.endpoint
                 && z.playback_id.as_ref() == Some(&self.playback)
@@ -273,17 +316,21 @@ pub(crate) async fn command(
         return Ok(cmd);
     }
     let track = z.track.as_ref().ok_or_else(ApiError::missing)?;
-    let owner = s
-        .bridge_owners
-        .read()
-        .await
-        .get(&z.endpoint_id)
-        .cloned()
-        .ok_or_else(ApiError::forbidden)?;
-    let mut recipe = Recipe::new(
-        z,
-        crate::loudness::album_measurement(s, z, track, z.queue_index, &z.queue).await?,
-    )?;
+    let album = crate::loudness::album_measurement(s, z, track, z.queue_index, &z.queue).await?;
+    let recipe = Recipe::new(z, album)?;
+    let format = select_format(s, z, track, &recipe, profile, config).await?;
+    attach_stream(s, &mut cmd, z, track, recipe, format, None).await?;
+    Ok(cmd)
+}
+
+pub(crate) async fn select_format(
+    s: &AppState,
+    z: &Zone,
+    track: &Track,
+    recipe: &Recipe,
+    profile: &Value,
+    config: &Value,
+) -> ApiResult<Format> {
     let capabilities = Capabilities::parse(profile)?;
     // A reconnecting bridge may send a stale or incomplete copy of the settings.
     // Core's saved limits take precedence, including after a restart.
@@ -327,6 +374,32 @@ pub(crate) async fn command(
     } else {
         capabilities.select(track, target, &limits)?
     };
+    Ok(format)
+}
+
+/// A ticket binds one queue occurrence to its selected hardware format.
+/// The first stream starts at the requested position, successors start at zero.
+pub(crate) async fn attach_stream(
+    s: &AppState,
+    cmd: &mut Value,
+    z: &Zone,
+    track: &Track,
+    mut recipe: Recipe,
+    format: Format,
+    group: Option<(String, u64)>,
+) -> ApiResult<()> {
+    let owner = s
+        .bridge_owners
+        .read()
+        .await
+        .get(&z.endpoint_id)
+        .cloned()
+        .ok_or_else(ApiError::forbidden)?;
+    let playback = cmd["playback_id"]
+        .as_str()
+        .ok_or_else(ApiError::forbidden)?
+        .to_owned();
+    let target = recipe.dsp.sample_rate.filter(|_| recipe.dsp.enabled);
     if target.is_some() {
         recipe.dsp.sample_rate = Some(format.rate_hz);
     }
@@ -337,12 +410,13 @@ pub(crate) async fn command(
         bits,
         channels,
     } = format;
-    let frame = (z.position * f64::from(rate_hz)).round() as u64;
+    let frame = (cmd["position"].as_f64().unwrap_or(0.) * f64::from(rate_hz)).round() as u64;
     let start = frame as f64 / f64::from(rate_hz);
     recipe.embedded = Some(Grant {
         endpoint: z.endpoint_id.clone(),
         zone: z.id.clone(),
-        playback: z.playback_id.clone().unwrap(),
+        playback,
+        group,
         epoch,
         format,
         start,
@@ -362,7 +436,7 @@ pub(crate) async fn command(
     cmd["stream_epoch"] = json!(epoch);
     cmd["start_frame"] = json!(frame);
     cmd["stream"] = json!({"path":path,"rate_hz":rate_hz,"bits":bits,"channels":channels,"format":format!("s{bits}le")});
-    Ok(cmd)
+    Ok(())
 }
 
 // Activate only when a reserved command actually leaves the queue (transfer can roll back).

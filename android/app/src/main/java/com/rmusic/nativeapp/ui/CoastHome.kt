@@ -1,6 +1,10 @@
 @file:OptIn(androidx.media3.common.util.UnstableApi::class)
 package com.rmusic.nativeapp.ui
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.snapping.SnapPosition
@@ -40,7 +44,37 @@ private val washes = listOf(Color(0xFFC5EDF6), Color(0xFFE7DFFE), Color(0xFFFFDF
     Color(0xFFD9ECCE), Color(0xFFFCE1E4), Color(0xFFD7E2FA))
 
 @Composable
-internal fun DailyRail(graph: AppGraph, a: Actions, page: PageData = rememberPage(graph, "recommendations/daily")) {
+internal fun explorationPage(graph: AppGraph, limit: Int): PageData {
+    val page = rememberPage(graph, "recommendations/explore?limit=$limit")
+    val lifecycle = androidx.compose.ui.platform.LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(page, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            if (page.loadedRevision >= 0 && !page.busy) page.reload()
+            snapshotFlow { if (!page.busy && page.error.isBlank()) page.revision else null }
+                .collectLatest { ready ->
+                    if (ready != null) {
+                        delay(if (page.value.optBoolean("pending")) 4000L else 1800000L)
+                        if (!page.busy) page.reload()
+                    }
+                }
+        }
+    }
+    return page
+}
+
+@Composable
+internal fun ExplorationRail(graph: AppGraph, a: Actions) {
+    val prefs = androidx.compose.ui.platform.LocalContext.current.getSharedPreferences("home", 0)
+    var limit by remember { mutableIntStateOf(prefs.getInt("explorationLimit", 40)) }
+    DailyRail(graph, a, explorationPage(graph, limit), limit) { count ->
+        limit = count
+        prefs.edit().putInt("explorationLimit", count).apply()
+    }
+}
+
+@Composable
+internal fun DailyRail(graph: AppGraph, a: Actions, page: PageData = rememberPage(graph, "recommendations/daily"),
+                       limit: Int? = null, onLimit: (Int) -> Unit = {}) {
     val c = LocalMobileColors.current
     val rows = remember(page.value) { page.value.rows("items").filter { it.optBoolean("available", true) } }
     var batch by androidx.compose.runtime.saveable.rememberSaveable(page.value.text("date")) { mutableIntStateOf(0) }
@@ -49,8 +83,8 @@ internal fun DailyRail(graph: AppGraph, a: Actions, page: PageData = rememberPag
     val reduced = LocalReducedMotion.current
     Column(verticalArrangement = Arrangement.spacedBy(11.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Row(Modifier.clickable { a.nav.open(Page("daily")) }, verticalAlignment = Alignment.CenterVertically) {
-                Text("今日推荐", style = MaterialTheme.typography.titleLarge)
+            Row(Modifier.clickable { a.nav.open(if (limit == null) Page("daily") else Page("explore", limit.toString())) }, verticalAlignment = Alignment.CenterVertically) {
+                Text(if (limit == null) "今日推荐" else "歌曲探索", style = MaterialTheme.typography.titleLarge)
                 Icon(MobileIcons.ChevR, null, Modifier.size(18.dp))
             }
             Spacer(Modifier.width(8.dp))
@@ -70,9 +104,25 @@ internal fun DailyRail(graph: AppGraph, a: Actions, page: PageData = rememberPag
                 }
             }
         }
+        if (limit != null) {
+            var expanded by remember { mutableStateOf(false) }
+            Box {
+                Text("每天 $limit 首 ▾", Modifier.clickable { expanded = true }.padding(vertical = 6.dp),
+                    color = c.secondary, fontSize = 13.sp)
+                DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                    for (count in listOf(20, 40, 60, 80, 100)) {
+                        DropdownMenuItem(text = { Text("每天 $count 首") }, onClick = {
+                            expanded = false
+                            onLimit(count)
+                        })
+                    }
+                }
+            }
+        }
         if (rows.isEmpty()) {
             Loading(page)
-            if (!page.busy && page.error.isBlank()) Notice("暂无可用曲目")
+            if (page.value.optBoolean("pending") && page.error.isBlank()) Notice("正在选曲…")
+            else if (!page.busy && page.error.isBlank()) Notice("暂无可用曲目")
         } else {
             androidx.compose.animation.Crossfade(targetState = offset,
                 animationSpec = androidx.compose.animation.core.tween(if (reduced) 0 else 260), label = "daily") { start ->

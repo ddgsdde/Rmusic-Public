@@ -1931,7 +1931,7 @@ pub(crate) async fn run_tag_write(
         let choice = crate::lyric_cache::selection(s,user.to_owned(),id.clone()).await
             .map_err(|error| anyhow::anyhow!(error.2))?;
         if choice.source.is_some() || metadata.lyrics.is_none() {
-            let lookup = crate::lyric_cache::get(s.clone(),metadata.track.clone(),None,choice,false);
+            let lookup = crate::lyric_cache::get(s.clone(),metadata.track.clone(),None,choice,crate::lyric_cache::Lookup::Normal);
             if let Ok(Ok(doc)) = tokio::time::timeout(Duration::from_secs(12),lookup).await {
                 if let Some(text) = doc["text"].as_str().filter(|text| !text.trim().is_empty()) {
                     metadata.lyrics = Some(text.to_owned());

@@ -58,6 +58,11 @@ class MusicRepository(context: Context) {
     suspend fun refresh(path: String, cachePath: String = path): JSONObject {
         val a = api ?: error("请先连接Core")
         val value = a.request(path)
+        storePage(a, cachePath, value)
+        return value
+    }
+
+    suspend fun storePage(a: CoreApi, cachePath: String, value: JSONObject) {
         gate.withLock {
             withContext(Dispatchers.IO) {
                 if (api !== a) return@withContext
@@ -87,6 +92,5 @@ class MusicRepository(context: Context) {
                 )
             }
         }
-        return value
     }
 }

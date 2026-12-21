@@ -17,6 +17,21 @@ import org.junit.Test
 class LyricReadingTest {
     @get:Rule val ui = createAndroidComposeRule<ComponentActivity>()
 
+    @Test fun upgradingSameTrackKeepsPositionWhenLineNumbersChange() {
+        val lines = androidx.compose.runtime.mutableStateOf(listOf(LyricLine(0, "前奏"), LyricLine(58000, "当前句")))
+        val clock = LyricClock()
+        ui.setContent {
+            val reading = rememberLyricReading(lines.value, 59.0, false, 0, clock, 0, true, null)
+            lines.value.getOrNull(reading.active.intValue)?.let { Text(it.text) }
+        }
+        ui.onNodeWithText("当前句").assertIsDisplayed()
+        ui.runOnIdle {
+            lines.value = listOf(LyricLine(0, "前奏"), LyricLine(30000, "新增句"),
+                LyricLine(58200, "当前句 · 新版"), LyricLine(60000, "下一句"))
+        }
+        ui.onNodeWithText("当前句 · 新版").assertIsDisplayed()
+    }
+
     @Test fun pausedSeekAcrossInterludeAndOutro() {
         val position = mutableDoubleStateOf(58.0)
         val clock = LyricClock()

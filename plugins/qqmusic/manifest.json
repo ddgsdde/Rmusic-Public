@@ -1,7 +1,7 @@
 {
   "id": "qqmusic",
   "name": "QQ 音乐",
-  "version": "0.1.47",
+  "version": "0.1.48",
   "api_version": "1",
   "core_api": ">=0.1.0,<0.2.0",
   "runtime": "python>=3.12",

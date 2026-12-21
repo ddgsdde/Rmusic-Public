@@ -1,0 +1,26 @@
+{
+  "type": "register",
+  "protocol_version": 1,
+  "rbp": {
+    "major": 1,
+    "minor": 0,
+    "transport": "pcm_pull"
+  },
+  "endpoint": {
+    "id": "speaker-example",
+    "kind": "embedded",
+    "name": "Speaker",
+    "capabilities": {
+      "embedded_pcm_v1": {
+        "profiles": [
+          {
+            "rate_hz": 48000,
+            "bits": 16,
+            "channels": 2
+          }
+        ]
+      }
+    },
+    "bridge_version": "1.0.0"
+  }
+}

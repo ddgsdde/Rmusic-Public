@@ -4,7 +4,12 @@ async fn create_device(f: &Fixture, p: &mut [Peer], track: &str, repeat: &str) -
     enable_v2(f, p).await;
     for peer in p.iter_mut() {
         let mut endpoint = f.s.endpoints.write().await;
+        if !endpoint[&peer.endpoint]["bridge_protocol"].is_object() {
+            endpoint.get_mut(&peer.endpoint).unwrap()["bridge_protocol"] = json!({"major":1,"negotiated":true,"transport":"media_pull","group":true});
+        }
         for cap in [
+            "continuous_pcm",
+            "http_pull",
             "group_output_final_v2",
             "device_clock_v1",
             "programme_clock_v1",
@@ -43,7 +48,8 @@ async fn ready_device(f: &Fixture, p: &mut [Peer]) -> (Vec<Value>, Vec<Value>) {
     for (i, command) in commands.iter().enumerate() {
         let mut v = ready(command);
         v["measured_version"] = json!(2);
-        v["sample_rate"] = json!(768000);
+        v["sample_rate"] = commands[i]["stream"]["rate_hz"].as_u64().map_or(json!(768000),Value::from);
+        v["buffered_frames"] = json!(9600);
         report(f, &p[i], v).await;
     }
     let mut commits = vec![];
@@ -67,7 +73,8 @@ async fn ready_device(f: &Fixture, p: &mut [Peer]) -> (Vec<Value>, Vec<Value>) {
         v["phase"] = json!("released");
         v["final"] = json!(false);
         v["measured_version"] = json!(2);
-        v["sample_rate"] = json!(768000);
+        v["sample_rate"] = commands[i]["stream"]["rate_hz"].as_u64().map_or(json!(768000),Value::from);
+        v["buffered_frames"] = json!(9600);
         report(f, &p[i], v).await;
     }
     (commands, commits)
@@ -102,22 +109,11 @@ async fn device_group_transport_projects_real_progress_and_restores_queues_after
     assert_eq!(wire["start"], commands[0]["start"]);
     assert!(p[1].rx.try_recv().is_err());
     assert_eq!(f.call("GET", &path, None).await.1["playback_id"], z["playback_id"]);
-    let original_volume=f.s.zones.read().await[&p[0].zone].volume;
-    f.s.endpoints.write().await.get_mut(&p[1].endpoint).unwrap()["capabilities"]["group_volume_v1"]=json!(false);
-    assert_eq!(f.call("PATCH",&path,Some(json!({"volume":0.3}))).await.0,StatusCode::CONFLICT);
-    assert_eq!(f.s.zones.read().await[&p[0].zone].volume,original_volume);
-    assert!(p.iter_mut().all(|peer|peer.rx.try_recv().is_err()),"failed preflight must send no partial member volumes");
-    f.s.endpoints.write().await.get_mut(&p[1].endpoint).unwrap()["capabilities"]["group_volume_v1"]=json!(true);
-    assert_eq!(f.call("PATCH",&path,Some(json!({"volume":0.3}))).await.0,StatusCode::OK);
-    for peer in &mut p{let v=receive(peer).await;assert_eq!(v["type"],"group_volume");assert_eq!(v["volume"],0.3);}
-    let original_volume=f.s.zones.read().await[&p[0].zone].volume;
-    f.s.endpoints.write().await.get_mut(&p[1].endpoint).unwrap()["capabilities"]["group_volume_v1"]=json!(false);
-    assert_eq!(f.call("PATCH",&path,Some(json!({"volume":0.3}))).await.0,StatusCode::CONFLICT);
-    assert_eq!(f.s.zones.read().await[&p[0].zone].volume,original_volume);
-    assert!(p.iter_mut().all(|peer|peer.rx.try_recv().is_err()),"failed preflight must send no partial member volumes");
-    f.s.endpoints.write().await.get_mut(&p[1].endpoint).unwrap()["capabilities"]["group_volume_v1"]=json!(true);
-    assert_eq!(f.call("PATCH",&path,Some(json!({"volume":0.3}))).await.0,StatusCode::OK);
-    for peer in &mut p{let v=receive(peer).await;assert_eq!(v["type"],"group_volume");assert_eq!(v["volume"],0.3);}
+    for body in [json!({"volume":0.3}),json!({"muted":true}),json!({"shuffle":true,"volume":0.8})] {
+        assert_eq!(f.call("PATCH",&path,Some(body)).await.0,StatusCode::CONFLICT);
+        assert_eq!(f.s.zones.read().await[&p[0].zone].volume,0.42);
+        assert!(p.iter_mut().all(|peer|peer.rx.try_recv().is_err()));
+    }
     let before=crate::device_groups::load(&f.s,group["id"].as_str().unwrap()).await.unwrap().unwrap().job_id;
     assert_eq!(f.call("POST",&format!("{path}/queue"),Some(json!({"track_ids":[track]}))).await.0,StatusCode::OK);
     let after=crate::device_groups::load(&f.s,group["id"].as_str().unwrap()).await.unwrap().unwrap().job_id;
@@ -156,9 +152,17 @@ async fn device_group_transport_projects_real_progress_and_restores_queues_after
 }
 #[tokio::test]
 async fn device_group_pause_retains_confirmed_position_then_resume_uses_one_common_deadline() {
+    pause_resume(false).await;
+}
+#[tokio::test]
+async fn mixed_pcm_device_group_pause_and_resume_uses_common_deadline() {
+    pause_resume(true).await;
+}
+async fn pause_resume(mixed: bool) {
     let f = Fixture::new().await;
     let (track, _) = f.add_audio().await;
     let mut p = peers(&f, 32).await;
+    if mixed { enable_pcm(&f,&p).await; }
     let group = create_device(&f, &mut p, &track, "off").await;
     let path = format!("/api/v1/zones/{}", group["zone_id"].as_str().unwrap());
     assert_eq!(
@@ -178,11 +182,30 @@ async fn device_group_pause_retains_confirmed_position_then_resume_uses_one_comm
         assert_eq!(receive(peer).await["type"], "cancel_start");
     }
     for i in 0..2 {
-        let source = json!({"playback_id":commands[i]["playback_id"],"track_id":track,"frames":768,"position":0.001,"ended":false});
-        let mut v = final_report_value(&commands[i], &commits[i], 768, json!([source]));
+        let rate = if mixed && i==1 {48000} else {768000};
+        let source = json!({"playback_id":commands[i]["playback_id"],"track_id":track,"frames":rate/1000,"position":0.001,"ended":false});
+        let mut v = final_report_value(&commands[i], &commits[i], rate/1000, json!([source]));
         v["measured_version"] = json!(2);
-        v["sample_rate"] = json!(768000);
+        v["sample_rate"] = json!(rate);
         report(&f, &p[i], v).await;
+    }
+    if mixed {
+        let id=group["id"].as_str().unwrap();
+        for (peer,delay) in p.iter().zip([-20,35]) {
+            let path=format!("/api/v1/device-groups/{id}/members/{}/delay",peer.zone);
+            let (status,row)=f.call("PATCH",&path,Some(json!({"delay_ms":delay}))).await;
+            assert_eq!(status,StatusCode::OK,"{row}");assert_eq!(row["delay_ms"],delay);
+            assert!(row["network_rtt_ms"].is_number());
+            assert_eq!(f.call("PATCH",&path,Some(json!({"delay_ms":501}))).await.0,StatusCode::BAD_REQUEST);
+        }
+        let mut report=final_report_value(&commands[1],&commits[1],48,json!([{"playback_id":commands[1]["playback_id"],"track_id":track,"frames":48,"position":0.001,"ended":false}]));
+        report["measured_version"]=json!(2);
+        let receipt=json!({"request_id":uuid::Uuid::new_v4().to_string(),"endpoint_id":p[1].endpoint,"captured_at":chrono::Utc::now().timestamp_millis(),"captured_host_ns":commits[1]["deadline_host_ns"].as_u64().unwrap()+1_000_000,"report":report});
+        let path=format!("/api/v1/sync/starts/{}/final-receipts",commands[1]["start"]["plan_id"].as_str().unwrap());
+        let (status,result)=f.call("POST",&path,Some(receipt.clone())).await;
+        assert_eq!(status,StatusCode::OK,"{result}");assert_eq!(result["applied"],false);
+        let mut invalid=receipt;invalid["report"]["sequence_final"][0]["frames"]=json!(49);
+        assert!(!f.call("POST",&path,Some(invalid)).await.0.is_success());
     }
     let z = f.call("GET", &path, None).await.1;
     assert_eq!(z["status"], "paused");
@@ -204,7 +227,12 @@ async fn device_group_pause_retains_confirmed_position_then_resume_uses_one_comm
     for i in 0..2 {
         let mut v = ready(&newer[i]);
         v["measured_version"] = json!(2);
-        v["sample_rate"] = json!(768000);
+        v["sample_rate"] = if mixed && i==1 {json!(48000)} else {json!(768000)};
+        v["buffered_frames"] = json!(9600);
+        if mixed && i==1 {
+            assert_eq!(newer[i]["start_frame"],48);
+            assert_ne!(newer[i]["stream_epoch"],commands[i]["stream_epoch"]);
+        }
         report(&f, &p[i], v).await;
     }
     let a = receive(&mut p[0]).await;
@@ -213,7 +241,7 @@ async fn device_group_pause_retains_confirmed_position_then_resume_uses_one_comm
     assert_eq!(b["type"], "commit_start");
     assert_eq!(
         a["deadline_host_ns"].as_i64().unwrap() - p[0].offset,
-        b["deadline_host_ns"].as_i64().unwrap() - p[1].offset
+        b["deadline_host_ns"].as_i64().unwrap() - p[1].offset - if mixed {55_000_000}else{0}
     );
 }
 
@@ -299,4 +327,149 @@ async fn device_group_active_transfer_prepares_before_stopping_and_reuses_ready_
     assert_eq!(returned.1["target"]["status"],"playing");assert_eq!(returned.1["target"]["volume"],0.25);
     assert_eq!(returned.1["target"]["queue_index"],1);assert_eq!(returned.1["target"]["playback_id"],prepared["playback_id"]);
     assert_eq!(returned.1["source"]["status"],"stopped");
+}
+
+async fn enable_pcm(f: &Fixture, p: &[Peer]) {
+    enable_v2(f,p).await;
+    let mut endpoints=f.s.endpoints.write().await;
+    let e=endpoints.get_mut(&p[1].endpoint).unwrap();
+    e["kind"]=json!("embedded");
+    e["bridge_version"]=json!("1.0.0");
+    for key in ["pcm_group_v1","group_output_final_v2","device_clock_v1","programme_clock_v1"] {
+        e["capabilities"][key]=json!(true);
+    }
+    e["capabilities"]["embedded_pcm_v1"]=json!({"profiles":[
+        {"rate_hz":48000,"bits":16,"channels":1},{"rate_hz":96000,"bits":24,"channels":2}
+    ]});
+    assert!(crate::embedded_bridge::register(e).unwrap());
+    let msg=json!({"protocol_version":1,"rbp":{"major":1,"minor":0,"transport":"pcm_pull"}});
+    e["bridge_protocol"]=json!(rmusic_remote::bridge_protocol::negotiate(&msg,e).unwrap());
+    assert!(crate::device_groups::eligible(e));
+}
+
+#[tokio::test]
+async fn mixed_pcm_group_preroll_handoff_and_revocation() {
+    let f=Fixture::new().await;
+    let (track,wav)=f.add_audio().await;
+    let mut p=peers(&f,32).await;
+    enable_pcm(&f,&p).await;
+    let token="mixed-bridge";
+    let hash=crate::auth::hash(token);
+    let endpoint=p[1].endpoint.clone();
+    let session=hash.clone();
+    f.s.db.run(move|db|{
+        db.execute("INSERT INTO sessions(hash,user_id,expires,name,scopes,created_at) SELECT ?1,id,?2,?3,?4,0 FROM users WHERE role='admin'",
+            rusqlite::params![session,chrono::Utc::now().timestamp()+3600,format!("LAN bridge:{endpoint}"),json!(["control","read",format!("lan-bridge:{endpoint}")]).to_string()])?;
+        Ok(())
+    }).await.unwrap();
+    f.s.bridge_owners.write().await.insert(p[1].endpoint.clone(),hash);
+    let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address=listener.local_addr().unwrap();
+    let app=f.app.clone();
+    let server=tokio::spawn(async move {axum::serve(listener,app).await.unwrap()});
+    let mut req=request(&track,&p);
+    req["queue"]=json!([track,track]);
+    req["measured_version"]=json!(2);
+    let (status,result)=f.call("POST","/api/v1/sync/starts",Some(req.clone())).await;
+    assert_eq!(status,StatusCode::ACCEPTED,"{result}");
+    let cmds=[receive(&mut p[0]).await,receive(&mut p[1]).await];
+    assert!(cmds[0]["url"].is_string());
+    assert!(cmds[1].get("url").is_none() && cmds[1].get("dsp").is_none());
+    assert_eq!(cmds[1]["min_buffer_frames"],7200);
+    let a=prepare_v2(&f,&p[0],&cmds[0]).await;
+    let (status,b)=call(&f.app,"POST",&format!("/api/v1/zones/{}/prepare",p[1].zone),Some(token),Some(json!({"endpoint_id":p[1].endpoint,"track_id":track,"playback_id":cmds[1]["playback_id"],"measured_version":2}))).await;
+    assert_eq!(status,StatusCode::OK,"{b}");
+    assert!(a["items"][0]["media_path"].is_string());
+    let next=&b["items"][0];
+    assert!(next.get("media_path").is_none());
+    assert_ne!(cmds[1]["playback_id"],next["playback_id"]);
+    assert_ne!(cmds[1]["stream_epoch"],next["stream_epoch"]);
+    let url=|v:&Value|format!("http://{address}/{}",v["stream"]["path"].as_str().unwrap());
+    let first=url(&cmds[1]);
+    let second=url(next);
+    let client=reqwest::Client::builder().no_proxy().build().unwrap();
+    for path in [&first,&second] {
+        let r=client.get(path).send().await.unwrap();
+        assert_eq!(r.status(),StatusCode::OK);
+        assert_eq!(r.bytes().await.unwrap().as_ref(),&wav[44..]);
+    }
+    assert_eq!(client.get(first.replace("bits=16","bits=24")).send().await.unwrap().status(),StatusCode::FORBIDDEN);
+    for i in 0..2 {
+        let mut r=ready(&cmds[i]);r["measured_version"]=json!(2);r["buffered_frames"]=json!(9600);
+        report(&f,&p[i],r).await;
+        if i==0 {assert!(p.iter_mut().all(|peer|peer.rx.try_recv().is_err()));}
+    }
+    let commits=[receive(&mut p[0]).await,receive(&mut p[1]).await];
+    let deadline=commits[0]["deadline_host_ns"].as_i64().unwrap()-p[0].offset;
+    assert_eq!(deadline,commits[1]["deadline_host_ns"].as_i64().unwrap()-p[1].offset);
+    tokio::time::sleep(std::time::Duration::from_nanos((deadline as u64).saturating_sub(clock::now_ns())+2_000_000)).await;
+    for i in 0..2 {
+        let mut r=final_report_value(&cmds[i],&commits[i],0,json!([]));
+        r["phase"]=json!("released");r["final"]=json!(false);r["measured_version"]=json!(2);
+        report(&f,&p[i],r).await;
+    }
+    for (i,plan) in [&a,&b].into_iter().enumerate() {
+        let mut body=handoff(&cmds[i],plan,0,4800,48);body["measured_version"]=json!(2);
+        let path=format!("/api/v1/zones/{}/handoff",p[i].zone);
+        let (status,result)=if i==1 {
+            call(&f.app,"POST",&path,Some(token),Some(body)).await
+        } else {
+            assert_eq!(call(&f.app,"POST",&path,Some(token),Some(body.clone())).await.0,StatusCode::FORBIDDEN);
+            f.call("POST",&path,Some(body)).await
+        };
+        assert_eq!(status,StatusCode::OK,"{result}");assert_eq!(result["applied"],true);
+    }
+    assert_eq!(client.get(first).send().await.unwrap().status(),StatusCode::FORBIDDEN);
+    assert_eq!(client.get(&second).send().await.unwrap().status(),StatusCode::OK);
+    crate::sync_start::peer_changed(&f.s,&p[1].endpoint).await.unwrap();
+    assert_eq!(client.get(second).send().await.unwrap().status(),StatusCode::FORBIDDEN);
+    assert_eq!(receive(&mut p[0]).await["type"],"cancel_start");
+    server.abort();
+}
+
+#[tokio::test]
+async fn device_group_hardware_readback_and_software_gain_are_independent() {
+    let f = Fixture::new().await;
+    let (track, _) = f.add_audio().await;
+    let mut p = peers(&f, 16).await;
+    let group = create_device(&f, &mut p, &track, "off").await;
+    let id=group["id"].as_str().unwrap();
+    let target = format!("/api/v1/device-groups/{id}/members/{}/volume",p[1].zone);
+    let endpoint = p[1].endpoint.clone();
+    let z=p[1].zone.clone();
+    let original=f.s.zones.read().await[&z].volume;
+    {
+        let mut endpoints=f.s.endpoints.write().await;
+        let e=endpoints.get_mut(&endpoint).unwrap();
+        e["output_config"]=json!({"volume_control":"device"});
+        e["device_volume"]=json!({"supported":true,"value":0.35,"step_index":21,"step_count":61,"muted":false,"mute_supported":true});
+        e["capabilities"]["device_mute_v1"]=json!(true);
+        e["capabilities"]["group_volume_v1"]=json!(false);
+    }
+    let data=f.call("GET","/api/v1/device-groups",None).await.1;
+    let row=data["items"][0]["members"].as_array().unwrap().iter().find(|r|r["zone_id"]==z).unwrap();
+    assert_eq!(row["volume"],0.35);
+    assert_eq!(row["device_volume"]["step_index"],21);
+    let master=format!("/api/v1/zones/{}",group["zone_id"].as_str().unwrap());
+    for (path,body) in [(&target,json!({"volume":0.504})),(&target,json!({"muted":true}))] {
+        let ((status,result),())=tokio::join!(f.call("PATCH",path,Some(body.clone())),async {
+            let cmd=receive(&mut p[1]).await;
+            assert_eq!(cmd["type"],"device_volume");
+            assert_eq!(cmd["value"],body["volume"]);
+            assert_eq!(cmd["muted"],body["muted"]);
+            let _guard=f.s.zone_lock.try_lock().unwrap();
+            let state=json!({"supported":true,"value":0.5,"step_count":61,"step_index":30,"mute_supported":true,"muted":body["muted"]==true});
+            f.s.endpoints.write().await.get_mut(&endpoint).unwrap()["device_volume"]=state.clone();
+            f.s.emit("device_volume",json!({"endpoint_id":endpoint,"request_id":cmd["request_id"],"state":state}));
+        });
+        assert_eq!(status,StatusCode::OK,"{result}");
+        assert_eq!(result["volume"],0.5);
+        assert_eq!(result["muted"],body["muted"]==true);
+        assert_eq!(f.s.zones.read().await[&z].volume,original);
+    }
+    assert_eq!(f.call("PATCH",&master,Some(json!({"volume":0.5}))).await.0,StatusCode::CONFLICT);
+    assert!(p.iter_mut().all(|peer|peer.rx.try_recv().is_err()));
+    f.s.endpoints.write().await.get_mut(&endpoint).unwrap()["output_config"]["volume_control"]=json!("fixed");
+    assert_eq!(f.call("PATCH",&target,Some(json!({"volume":0.9}))).await.0,StatusCode::BAD_REQUEST);
+    assert!(p[1].rx.try_recv().is_err());
 }

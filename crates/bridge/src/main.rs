@@ -23,7 +23,7 @@ async fn shutdown_signal() {
 }
 
 #[derive(Parser)]
-#[command(about = "R-Music host bridge: authenticated HTTP pull and native PCM output")]
+#[command(version, about = "R-Music host bridge: authenticated HTTP pull and native PCM output")]
 struct Args {
     #[arg(long, env = "RMUSIC_CORE")]
     core: Option<String>,
@@ -83,7 +83,7 @@ struct Args {
 #[tokio::main]
 async fn main() -> Result<()> {
     let args = Args::parse();
-    if args.build_info {println!("{}",output::build_info());return Ok(());}
+    if args.build_info {let mut info=output::build_info();info["bridge_version"]=serde_json::json!(env!("CARGO_PKG_VERSION"));println!("{}",info);return Ok(());}
     let hqplayer=args.hqplayer.as_deref().map(|host|rmusic_bridge::hqplayer::Target::new(host,args.hqplayer_port)).transpose()?;
     if args.hqplayer_status{println!("{}",serde_json::to_string_pretty(&rmusic_bridge::hqplayer::bridge::inspect(hqplayer.as_ref().unwrap()).await?)?);return Ok(());}
     if args.discover {
@@ -263,7 +263,7 @@ mod tests {
         let saved=store.clone();let bridge=tokio::spawn(async move{session(&profile,"qa-session","test-endpoint","test",OutputConfig::default(),Some(saved)).await});
         let mut socket=tokio::time::timeout(Duration::from_secs(5),sockets.recv()).await.unwrap().unwrap();
         assert!(matches!(socket.recv().await,Some(Ok(CoreMessage::Text(_)))));
-        socket.send(CoreMessage::Text(json!({"type":"registered","endpoint_id":"test-endpoint"}).to_string().into())).await.unwrap();
+        socket.send(CoreMessage::Text(json!({"type":"registered","protocol_version":1,"rbp":{"major":1,"minor":0,"transport":"media_pull","negotiated":true,"group":false,"signal_delta_v1":false},"endpoint_id":"test-endpoint"}).to_string().into())).await.unwrap();
         tokio::time::timeout(Duration::from_secs(5),entered.notified()).await.unwrap();
         socket.send(CoreMessage::Text(json!({"type":"stop","zone_id":"z"}).to_string().into())).await.unwrap();socket.send(CoreMessage::Ping(vec![9,8,7].into())).await.unwrap();
         let responsive=tokio::time::timeout(Duration::from_millis(600),async {while let Some(Ok(message))=socket.recv().await{if let CoreMessage::Pong(data)=message{return data[..]==[9,8,7];}}false}).await.unwrap_or(false);
@@ -285,6 +285,7 @@ mod tests {
         let bridge=tokio::spawn(async move{session(&profile,"control-only","test-endpoint","test",OutputConfig{device_id:Some("rmusic-nonexistent-qa-device".into()),..Default::default()},None).await});
         let mut socket=tokio::time::timeout(Duration::from_secs(5),sockets.recv()).await.unwrap().unwrap();
         let Some(Ok(CoreMessage::Text(registration)))=socket.recv().await else{panic!("missing registration")};let registration:Value=serde_json::from_str(&registration).unwrap();assert_ne!(registration["endpoint"]["capabilities"]["convolution_v1"],true);
+        socket.send(CoreMessage::Text(json!({"type":"registered","protocol_version":1,"rbp":{"major":1,"minor":0,"transport":"media_pull","negotiated":true,"group":false,"signal_delta_v1":false},"endpoint_id":"test-endpoint"}).to_string().into())).await.unwrap();
         socket.send(CoreMessage::Text(json!({"type":"play","zone_id":"z","playback_id":"current","track":{"id":"source"},"url":format!("http://{address}/api/v1/media/source"),"dsp":{"enabled":true,"convolution":{"response_ids":["0".repeat(64)]}}}).to_string().into())).await.unwrap();
         tokio::time::timeout(Duration::from_secs(5),entered.notified()).await.unwrap();socket.send(CoreMessage::Text(json!({"type":"stop","zone_id":"z"}).to_string().into())).await.unwrap();
         for ping in [vec![1,2,3],vec![4,5,6]] {
@@ -312,6 +313,7 @@ mod tests {
         let bridge=tokio::spawn(async move{session(&bridge_profile,"test-only-token","test-endpoint","test",OutputConfig::default(),None).await});
         let mut socket=tokio::time::timeout(Duration::from_secs(5),sockets.recv()).await.unwrap().unwrap();
         assert!(matches!(socket.recv().await,Some(Ok(CoreMessage::Text(_)))));
+        socket.send(CoreMessage::Text(json!({"type":"registered","protocol_version":1,"rbp":{"major":1,"minor":0,"transport":"media_pull","negotiated":true,"group":false,"signal_delta_v1":false},"endpoint_id":"test-endpoint"}).to_string().into())).await.unwrap();
         socket.send(CoreMessage::Text(json!({"type":"play","zone_id":"z","track":{"id":"slow"},"url":format!("http://{address}/api/v1/media/slow"),"muted":true}).to_string().into())).await.unwrap();
         tokio::time::timeout(Duration::from_secs(5),entered.notified()).await.unwrap();
         socket.send(CoreMessage::Text(json!({"type":"stop","zone_id":"z"}).to_string().into())).await.unwrap();
@@ -339,6 +341,7 @@ mod host_clock_tests {
         let bridge=tokio::spawn(async move{session(&profile,"synthetic-token","clock-qa","test",OutputConfig::default(),None).await});
         let mut socket=tokio::time::timeout(Duration::from_secs(4),rx.recv()).await.unwrap().unwrap();
         let CoreMessage::Text(register)=socket.recv().await.unwrap().unwrap() else{panic!("missing registration");};let register:Value=serde_json::from_str(&register).unwrap();assert_eq!(register["endpoint"]["capabilities"]["host_clock_v1"],true);assert_eq!(register["endpoint"]["capabilities"]["strict_sync"],false);
+        socket.send(CoreMessage::Text(json!({"type":"registered","protocol_version":1,"rbp":{"major":1,"minor":0,"transport":"media_pull","negotiated":true,"group":false,"signal_delta_v1":false},"endpoint_id":"clock-qa"}).to_string().into())).await.unwrap();
         let mut probe=json!({"type":"clock_probe","version":1,"endpoint_id":"wrong","core_clock_id":uuid::Uuid::new_v4().to_string(),"probe_id":uuid::Uuid::new_v4().to_string(),"t1_ns":1234});
         socket.send(CoreMessage::Text(probe.to_string().into())).await.unwrap();probe["endpoint_id"]=json!("clock-qa");socket.send(CoreMessage::Text(probe.to_string().into())).await.unwrap();
         let CoreMessage::Text(reply)=tokio::time::timeout(Duration::from_secs(1),socket.recv()).await.unwrap().unwrap().unwrap() else{panic!("missing clock reply");};let reply:Value=serde_json::from_str(&reply).unwrap();assert_eq!(reply["type"],"clock_reply");assert_eq!(reply["probe_id"],probe["probe_id"]);assert_eq!(reply["t1_ns"],1234);assert!(reply["t3_ns"].as_u64().unwrap()>=reply["t2_ns"].as_u64().unwrap());uuid::Uuid::parse_str(reply["host_clock_id"].as_str().unwrap()).unwrap();

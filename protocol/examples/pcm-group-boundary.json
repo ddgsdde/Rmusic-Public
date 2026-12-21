@@ -1,0 +1,32 @@
+{
+  "handoff": {
+    "request_id": "00000000-0000-4000-a000-000000000022",
+    "endpoint_id": "speaker-example",
+    "plan_id": "00000000-0000-4000-a000-000000000005",
+    "from_playback_id": "00000000-0000-4000-a000-000000000011",
+    "measured_version": 2,
+    "sample_rate": 48000,
+    "ended": [
+      {
+        "playback_id": "00000000-0000-4000-a000-000000000011",
+        "track_id": "track-A",
+        "position": 120,
+        "frames": 5760000
+      }
+    ],
+    "current": {
+      "playback_id": "00000000-0000-4000-a000-000000000012",
+      "track_id": "track-A",
+      "position": 0.25,
+      "frames": 12000
+    }
+  },
+  "ended": {
+    "playback_id": "00000000-0000-4000-a000-000000000012",
+    "track_id": "track-A",
+    "position": 120,
+    "frames": 5760000,
+    "sample_rate": 48000,
+    "measured_version": 2
+  }
+}

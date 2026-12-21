@@ -28,9 +28,9 @@ if [[ "${RMUSIC_MAC_QA:-0}" == 1 ]]; then
         BUNDLE_ID="$BUNDLE_ID.$RMUSIC_MAC_QA_PROFILE"; TASK_APP_NAME="$TASK_APP_NAME-$RMUSIC_MAC_QA_PROFILE"
     fi
 fi
-if [[ "$PRODUCT" == RMusicBridge ]]; then BUNDLE_ID="com.rmusic.mac.bridge.development"; MENU_ONLY=true; TASK_VERSION=0.4.29-dev; fi
+if [[ "$PRODUCT" == RMusicBridge ]]; then BUNDLE_ID="com.rmusic.mac.bridge.development"; MENU_ONLY=true; TASK_VERSION=1.0.0; fi
 if [[ -n "${RMUSIC_VERSION:-}" ]]; then
-    TASK_VERSION="$RMUSIC_VERSION"
+    if [[ "$PRODUCT" != RMusicBridge ]]; then TASK_VERSION="$RMUSIC_VERSION"; fi
     BUNDLE_ID="com.rmusic.public.$PRODUCT"
 fi
 # Distinct apps/QA profiles must not reuse a main Mach-O UUID (Apple TN3178).

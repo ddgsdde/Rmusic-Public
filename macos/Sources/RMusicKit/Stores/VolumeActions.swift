@@ -9,6 +9,7 @@ func softwareVolumePatch(_ level: Double) -> JSONValue {
 }
 
 extension MusicStore {
+    var isVolumeGroup: Bool { zone?.endpoint_id.hasPrefix("group-") == true }
     var volumeTargetID: String { "\(sessionID):\(zone?.id ?? ""):\(zone?.endpoint_id ?? ""):\(volumeMode)" }
     func acceptDeviceVolume(_ state: JSONValue, endpoint: String) {
         if let index = outputs.items.firstIndex(where: { $0.id == endpoint }),
@@ -19,7 +20,7 @@ extension MusicStore {
         if value["device_volume"] != state { value["device_volume"] = state; signalEndpoint = .object(value) }
     }
     var volumeMode: OutputVolumeMode {
-        if zone?.endpoint_id.hasPrefix("group-") == true { return .software }
+        if isVolumeGroup { return .fixed }
         guard let output = outputs.output(for: zone) else {
             return signalEndpoint["id"].string == zone?.endpoint_id ? (signalEndpoint["output_config"]["volume_control"].text == "software" ? .software : signalEndpoint["output_config"]["volume_control"].text == "device" ? .device : .fixed) : .fixed
         }
@@ -48,7 +49,8 @@ extension MusicStore {
         }
     }
     var volumeLabel: String {
-        switch volumeMode { case .device: "设备音量"; case .software: "软件音量"; case .fixed: "固定最大" }
+        if isVolumeGroup { return "逐设备音量" }
+        return switch volumeMode { case .device: "设备音量"; case .software: "软件音量"; case .fixed: "固定最大" }
     }
     func setVolumeMode(_ mode: OutputVolumeMode) async {
         guard let output = outputs.output(for: zone) else { return }

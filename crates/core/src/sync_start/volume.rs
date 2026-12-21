@@ -36,36 +36,3 @@ pub(crate) async fn patch(s:&AppState,id:&str,value:&Value)->ApiResult<Option<Zo
     if let Some(permit)=permit{permit.send(command);}
     s.emit("zones_changed",json!({}));Ok(Some(zone))
 }
-
-/// All members of a logical device change together, after every channel is reserved.
-/// Caller holds zone_lock. No command is sent before the SQLite transaction commits.
-pub(crate) async fn patch_all(s:&AppState,ids:&[String],volume:Option<f64>,muted:Option<bool>)->ApiResult<()> {
- let mut registry=s.sync_starts.lock().await;
- let found=registry.jobs.iter().find(|(_,job)|job.active()&&job.members.iter().any(|m|ids.contains(&m.zone.id))).map(|(id,job)|(id.clone(),job.clone()));
- let mut updates=Vec::new();let mut commands=Vec::new();let mut next=found.as_ref().map(|(_,job)|job.clone());
- if let Some(job)=&mut next {
-  if !matches!(job.phase.as_str(),"playing"|"paused"){return Err(ApiError(StatusCode::CONFLICT,"group_volume_busy".into(),"请等待组合起播或收尾完成后调节音量。".into()));}
-  for member in &mut job.members {
-   if !ids.contains(&member.zone.id){return Err(ApiError::bad("设备组合的输出成员已变化"));}
-   let mut zone=s.zones.read().await.get(&member.zone.id).cloned().ok_or_else(ApiError::missing)?;
-   if let Some(volume)=volume { zone.volume=volume; }
-   if let Some(muted)=muted { zone.muted=muted; }
-   if job.phase=="playing"&&member.phase!="ended" {
-    if s.endpoints.read().await.get(&member.zone.endpoint_id).is_none_or(|e|e["capabilities"]["group_volume_v1"]!=true)||!valid_gate(member,&json!({"gate":member.gate}),"released")||!s.bridges.read().await.get(&member.zone.endpoint_id).is_some_and(|tx|tx.same_channel(&member.tx)){return Err(ApiError(StatusCode::CONFLICT,"group_volume_busy".into(),"组合输出尚未全部就绪，音量未改变。".into()));}
-    let permit=member.tx.clone().try_reserve_owned().map_err(|_|ApiError::bad("输出控制队列繁忙，音量未改变。"))?;
-    commands.push((permit,json!({"type":"group_volume","zone_id":zone.id,"endpoint_id":zone.endpoint_id,"playback_id":member.playback_id,"start":member.token,"measured_version":job.request.measured_version,"group_queue":job.queue.is_some(),"volume":zone.volume,"muted":zone.muted})));
-   }
-   member.zone.volume=zone.volume;member.zone.muted=zone.muted;member.original.volume=zone.volume;member.original.muted=zone.muted;updates.push(zone);
-  }
- } else {
-  for id in ids{let mut zone=s.zones.read().await.get(id).cloned().ok_or_else(ApiError::missing)?;
-   if let Some(volume)=volume { zone.volume=volume; }
-   if let Some(muted)=muted { zone.muted=muted; }
-   updates.push(zone);}
- }
- let saved=updates.clone();let stored=next.clone();
- s.db.run(move|c|{let tx=c.transaction()?;for zone in saved{tx.execute("UPDATE zones SET data=?2 WHERE id=?1",rusqlite::params![zone.id,serde_json::to_string(&zone)?])?;}if let Some(job)=stored{tx.execute("UPDATE sync_starts SET result=?2,updated_at=?3 WHERE id=?1",rusqlite::params![job.request.request_id,job.value().to_string(),chrono::Utc::now().timestamp_millis()])?;}tx.commit()?;Ok(())}).await?;
- if let Some(job)=next{registry.jobs.insert(job.request.request_id.clone(),job);}
- s.zones.write().await.extend(updates.into_iter().map(|zone|(zone.id.clone(),zone)));
- for (permit,command) in commands {permit.send(command);}s.emit("zones_changed",json!({}));Ok(())
-}

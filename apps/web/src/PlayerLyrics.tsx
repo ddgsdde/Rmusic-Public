@@ -82,7 +82,8 @@ export function Lyrics({
   const browse=()=>{stopScroll();followingRef.current=false;setFollowing(false);};
   const seekRef=useRef(seek);seekRef.current=seek;
   const seekLine=useCallback((time:number)=>{setFollowing(true);seekRef.current(Math.max(0,time+offset+(document?.offset_ms||0)/1000));},[offset,document?.offset_ms]);
-  useLayoutEffect(()=>setFollowing(true),[document?.text]);
+  const identity=playbackId??document?.text;
+  useLayoutEffect(()=>setFollowing(true),[identity]);
   useLayoutEffect(()=>{
     const parent=scroll.current;
     if(!parent)return;
@@ -95,10 +96,10 @@ export function Lyrics({
     });
     observer.observe(parent);
     return ()=>{observer.disconnect();stopScroll();};
-  },[center,stopScroll,font,mode,romanization,language,document?.text,loading,failed]);
-  useLayoutEffect(()=>{if(following)center(true);},[active,center,following,loading,failed]);
+  },[center,stopScroll,font,mode,romanization,language,identity,!!document?.text,loading,failed]);
+  useLayoutEffect(()=>{if(following)center(true);},[active,lines,center,following,loading,failed]);
   const wordPosition=lines[active]?.words?.length?actualPosition:0;
-  const rows=useMemo(()=>lines.map((line,index)=>{const near=active>=0?Math.min(3,Math.abs(index-active)):3;return <LyricRow key={`${index}-${line.time}`} line={line} active={active===index} past={active>index} near={near} position={index===active?wordPosition:index<active?Infinity:-Infinity} mode={mode} pronunciation={roman[index]?.translation} onSeek={seekLine}/>;}),[lines,active,wordPosition,mode,roman,seekLine]);
+  const rows=useMemo(()=>lines.map((line,index)=>{const near=active>=0?Math.min(3,Math.abs(index-active)):3;return <LyricRow key={index} line={line} active={active===index} past={active>index} near={near} position={index===active?wordPosition:index<active?Infinity:-Infinity} mode={mode} pronunciation={roman[index]?.translation} onSeek={seekLine}/>;}),[lines,active,wordPosition,mode,roman,seekLine]);
   if(loading||failed)return <div className="lyrics-state" role="status"><AudioLines size={32}/><p>{loading?"正在读取歌词…":"歌词暂时未能加载"}</p>{failed&&<button onClick={retry}>重新加载</button>}</div>;
   if (!document?.text)
     return (

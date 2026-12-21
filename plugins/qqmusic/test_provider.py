@@ -622,6 +622,13 @@ class MetadataMatching(unittest.TestCase):
         self.assertEqual(plain("<p>发行 &amp; 制作</p>"),"发行 & 制作")
 
 class PublicLyrics(unittest.IsolatedAsyncioTestCase):
+    def test_plain_text_has_no_line_clock(self):
+        from provider import lyric_line_document
+        result = SimpleNamespace(lyric="one\ntwo", trans="", roma="")
+        self.assertNotIn("timing_source", lyric_line_document(result))
+        result.lyric = "[00:02.00]one"
+        self.assertEqual(lyric_line_document(result)["timing_source"], "line")
+
     async def test_unavailable_reissue_does_not_discard_preferred_edition(self):
         with tempfile.TemporaryDirectory() as folder:
             provider = Provider(Path(folder), anonymous=True)

@@ -17,6 +17,8 @@ impl Fixture {
         let bridge=tokio::spawn(async move{session(&profile,"synthetic-control","scheduled-qa","QA",output,None).await});
         let socket=rx.recv().await.unwrap();let mut f=Self{socket,bridge,server,release,core:uuid::Uuid::new_v4().to_string(),host:String::new(),base};
         let register=f.next("register",None).await;assert_eq!(register["endpoint"]["capabilities"]["scheduled_start_v1"],cfg!(any(windows,target_os="linux")));assert_eq!(register["endpoint"]["capabilities"]["strict_sync"],false);assert_eq!(register["endpoint"]["capabilities"]["conversion_locations"],rmusic_bridge::sequence::Config::conversion_locations());
+        f.send(&json!({"type":"registered","endpoint_id":"scheduled-qa","protocol_version":1,
+            "rbp":{"major":1,"minor":0,"transport":"media_pull","negotiated":true,"group":false,"signal_delta_v1":false}})).await;
         f.probe().await;f
     }
     async fn send(&mut self,v:&Value){self.socket.send(CoreMessage::Text(v.to_string().into())).await.unwrap();}

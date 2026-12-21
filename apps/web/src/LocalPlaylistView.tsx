@@ -110,7 +110,7 @@ export function DailyPlaylistPage({api,picks,canPlay,play,enqueueBatch,back,back
   const summary=[picks.date,`${tracks.length} 首歌曲`].filter(Boolean).join(" · ");
   const showScores=tracks.some(track=>picks.scores?.[track.id]!==undefined);
   return <section className="local-playlist-view daily-playlist-page" aria-labelledby="daily-tracks">
-    <PlaylistDetailHeader api={api} title="每日歌单" mainHeading summary={summary}
+    <PlaylistDetailHeader api={api} title={picks.exploration?"歌曲探索":"每日歌单"} mainHeading summary={summary}
       artwork={tracks.find(track=>track.cover_url)??tracks[0]} canPlay={canPlay&&tracks.length>0}
       playAll={()=>{if(tracks[0])start(tracks[0]);}} back={back} backLabel={backLabel}/>
     <TrackBatchBar batch={batch} play={canPlay?items=>play(items[0],items):undefined} enqueue={enqueueBatch} onError={onError}/>

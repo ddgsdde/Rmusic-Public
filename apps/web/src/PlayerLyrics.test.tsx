@@ -78,7 +78,9 @@ it('迷你播放栏优先显示译文，有逐字时间轴才高亮，可切回�
  ));
  await renderMini(1.5);
  expect(host.querySelector('.mini-lyric-title')?.textContent).toBe('晚风');
- expect([...host.querySelectorAll<HTMLElement>('.timed-word')].map(word=>word.style.getPropertyValue('--word-progress'))).toEqual(['100%','0%']);
+ expect([...host.querySelectorAll<HTMLElement>('.timed-word')].map(word=>word.style.getPropertyValue('--word-progress'))).toEqual(['50%','0%']);
+ await renderMini(2);
+ expect(host.querySelector<HTMLElement>('.timed-word')?.style.getPropertyValue('--word-progress')).toBe('100%');
  await renderMini(1.5,'translation',false);
  expect(host.querySelector('.mini-lyric-title')?.textContent).toBe('晚风');
  expect(host.querySelector('.timed-word')).toBeNull();
@@ -162,4 +164,35 @@ it('Core 默认歌词源的回退一分钟后重新查询，成功命中继续�
  time.mockReturnValue(119_999);
  expect(await loadLyrics(api,'song')).toEqual(matched);
  expect(lookup).toHaveBeenCalledTimes(2);
+});
+
+it("迟到的同步歌词原位更新，手动浏览不被拉回，较差结果不覆盖",async()=>{
+ const {RMusicClient}=await import("@r-music/sdk");
+ const {useLyricDocument,notifyLyricAvailable,cachedLyrics}=await import("./lyricResource");
+ const api=new RMusicClient("https://lyric.test","session");
+ const early:LyricDocument={...doc,text:"[00:01]Early",source:"local",preferred_source:"qqmusic"};
+ const late:LyricDocument={...doc,source:"qqmusic",preferred_source:"qqmusic"};
+ const request=vi.spyOn(api,"trackLyrics").mockResolvedValueOnce(early).mockResolvedValueOnce(late).mockResolvedValueOnce(early);
+ function Reader(){
+  const result=useLyricDocument(api,"a","");
+  return <Lyrics {...result} playbackId="same" position={5} offset={0} font={30} mode="original" seek={seek}/>;
+ }
+ await act(async()=>root.render(<Reader/>));
+ const reader=host.querySelector(".lyrics-scroll")!;
+ await act(async()=>reader.dispatchEvent(new WheelEvent("wheel",{bubbles:true,deltaY:80})));
+ scrollTo.mockClear();
+ await act(async()=>{
+  notifyLyricAvailable(api,"other");notifyLyricAvailable(api,"a");notifyLyricAvailable(api,"a");
+  expect(host.textContent).toContain("Early");
+  await new Promise(resolve=>setTimeout(resolve,180));
+ });
+ expect(request).toHaveBeenCalledTimes(2);
+ expect(request.mock.calls[1].slice(3)).toEqual([false,true]);
+ expect(host.querySelector(".lyrics-scroll")).toBe(reader);
+ expect(host.querySelector(".lyric-line.active")?.textContent).toContain("Second");
+ expect(host.querySelector(".lyrics-reader")?.getAttribute("data-following")).toBe("false");
+ expect(scrollTo).not.toHaveBeenCalled();
+ await act(async()=>{notifyLyricAvailable(api,"a");await new Promise(resolve=>setTimeout(resolve,180));});
+ expect(cachedLyrics(api,"a")).toEqual(late);
+ expect(host.textContent).toContain("Second");
 });

@@ -109,7 +109,10 @@ fun HomePage(graph: AppGraph, a: Actions, player: () -> Unit) {
                     }
                 }
             }
-            "daily" -> item("daily") { DailyRail(graph, a) }
+            "daily" -> {
+                item("daily") { DailyRail(graph, a) }
+                item("explore") { ExplorationRail(graph, a) }
+            }
             "tracks" -> if (tracks.isNotEmpty()) item("tracks") {
                 Section("最近常听") { a.nav.open(Page("stats")) }
                 tracks.take(4).forEachIndexed { index, song -> TrackRow(graph, Track(song), a, { a.play(tracks, index) }) }
@@ -154,14 +157,18 @@ fun HomePage(graph: AppGraph, a: Actions, player: () -> Unit) {
 }
 
 @Composable
-internal fun DailyPage(graph: AppGraph, a: Actions) {
-    val page = rememberPage(graph, "recommendations/daily")
+internal fun DailyPage(graph: AppGraph, a: Actions, limit: Int? = null) {
+    val page = if (limit == null) rememberPage(graph, "recommendations/daily") else explorationPage(graph, limit)
     val tracks = page.value.rows("items").ifEmpty { page.value.rows("tracks") }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item {
             Loading(page)
             if (tracks.isNotEmpty()) Button({ a.play(tracks) }) { Text("播放全部") }
-            else if (!page.busy && page.error.isBlank()) Notice("今天的私享歌单尚未生成")
+            else if (!page.busy && page.error.isBlank()) Notice(when {
+                limit == null -> "今天的私享歌单尚未生成"
+                page.value.optBoolean("pending") -> "正在选曲…"
+                else -> "暂无可用曲目"
+            })
         }
         itemsIndexed(tracks, key = { index, row -> "${row.text("id")}:$index" }) { index, row ->
             TrackRow(graph, Track(row), a, { a.play(tracks, index) })

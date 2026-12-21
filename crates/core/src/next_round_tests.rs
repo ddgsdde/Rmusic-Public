@@ -507,3 +507,84 @@ async fn catalog_artist_profile_reuses_saved_alias_data_and_keeps_account_epochs
     assert!(!fresh);
     assert_eq!(profile["description"], "已保存的简介");
 }
+
+#[tokio::test]
+async fn automatic_lyrics_prefer_real_timing_but_keep_manual_plain_text() {
+    let f = Fixture::new().await;
+    let (track, _) = f.add_audio().await;
+    for (id, result) in [
+        ("plain-caption", json!({"format":"plain","text":"no clock","timing_source":"line"})),
+        ("timed-caption", json!({"format":"lrc","text":"[00:01]One\n[00:03]Two"})),
+    ] {
+        let dir = f.s.config.plugin_dir.join(id);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("manifest.json"), json!({"id":id,"capabilities":["lyric_lookup_v1"]}).to_string()).unwrap();
+        std::fs::write(dir.join("provider.py"), format!(r#"import json,sys
+for line in sys.stdin:
+ print(json.dumps({{'id':json.loads(line)['id'],'result':{result}}}),flush=True)
+"#)).unwrap();
+        f.s.db.run(move |c| {
+            c.execute("INSERT INTO plugins(id,enabled,version) VALUES(?1,1,'1')",[id])?;
+            Ok(())
+        }).await.unwrap();
+    }
+    let path = format!("/api/v1/library/tracks/{track}/lyrics");
+    assert_eq!(f.call("PATCH","/api/v1/settings",Some(json!({"default_lyric_source":"plain-caption"}))).await.0,StatusCode::OK);
+    let (_, original) = f.call("GET",&path,None).await;
+    assert_eq!(original["source"],"local","{original}");
+    let (_, manual) = f.call("GET",&format!("{path}?source=plain-caption"),None).await;
+    assert_eq!(manual["text"],"no clock");
+    assert!(manual.get("timing_source").is_none());
+    f.s.db.run(move |c| {
+        c.execute("UPDATE tracks SET lyrics='also plain' WHERE id=?1",[track])?;
+        Ok(())
+    }).await.unwrap();
+    let (_, alternate) = f.call("GET",&path,None).await;
+    assert_eq!(alternate["source"],"timed-caption","{alternate}");
+    assert_eq!(alternate["preferred_source"],"plain-caption");
+    assert_eq!(alternate["text"],"[00:01]One\n[00:03]Two");
+}
+
+#[tokio::test]
+async fn slow_default_lyrics_do_not_block_synced_local_text_and_finish_in_cache() {
+    let f = Fixture::new().await;
+    let (track, _) = f.add_audio().await;
+    let dir = f.s.config.plugin_dir.join("slow-captions");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("manifest.json"), json!({
+        "id":"slow-captions","capabilities":["lyric_lookup_v1","isolated_lyrics_v1"]
+    }).to_string()).unwrap();
+    std::fs::write(dir.join("provider.py"),r#"import json,os,sys,time
+for line in sys.stdin:
+ assert os.getenv("RMUSIC_PROVIDER_ANONYMOUS")=="1"
+ time.sleep(2)
+ print(json.dumps({"id":json.loads(line)["id"],"result":{"format":"lrc","text":"[00:01]From cache"}}),flush=True)
+"#).unwrap();
+    f.s.db.run(|c| {
+        c.execute("INSERT INTO plugins(id,enabled,version) VALUES('slow-captions',1,'1')",[])?;
+        Ok(())
+    }).await.unwrap();
+    let path = format!("/api/v1/library/tracks/{track}/lyrics");
+    assert_eq!(f.call("PATCH","/api/v1/settings",Some(json!({"default_lyric_source":"slow-captions"}))).await.0,StatusCode::OK);
+    let read = || tokio::time::timeout(std::time::Duration::from_secs(1), f.call("GET",&path,None));
+    let mut events = f.s.events.subscribe();
+    let (_, immediate) = read().await.expect("must not wait for the slow provider");
+    assert_eq!(immediate["source"],"local");
+    let cached_path = format!("{path}?cached_only=true");
+    let (_, first) = f.call("GET",&cached_path,None).await;
+    assert_eq!(first["source"],"local");
+    let data = tokio::time::timeout(std::time::Duration::from_secs(5),async {
+        loop {
+            let event = events.recv().await.unwrap();
+            if event["type"] == "lyric_available" { break event["data"].clone(); }
+        }
+    }).await.expect("late result must notify the player");
+    assert_eq!(data,json!({"track_id":track}));
+    let (_, upgrade) = f.call("GET",&cached_path,None).await;
+    assert_eq!(upgrade["source"],"slow-captions","{upgrade}");
+    let (_, pinned) = f.call("GET",&format!("{cached_path}&source=%40original"),None).await;
+    assert_eq!(pinned["source"],"local");
+    assert!(!matches!(events.try_recv(),Ok(event) if event["type"]=="lyric_available"));
+    let (_, cached) = read().await.unwrap();
+    assert_eq!(cached["text"],"[00:01]From cache","{cached}");
+}

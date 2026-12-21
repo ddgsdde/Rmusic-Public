@@ -6,13 +6,14 @@ import {RMusicClient,type Endpoint,type Zone} from '@r-music/sdk';
 import {DeviceGroups} from './DeviceGroups';
 import {presentedZones,syncEligible} from './deviceGroupModel';
 const caps=Object.fromEntries(['playback_instance','scheduled_start_v1','scheduled_queue_v1','group_output_v2','group_output_final_v2','measured_listens_v2','host_clock_v1','device_clock_v1','programme_clock_v1'].map(key=>[key,true]));
-const endpoints=[0,1].map(i=>({id:`output-${i}`,kind:'alsa',name:`房间 ${i}`,online:true,verified:false,capabilities:{...caps,platform:'linux'}})) as Endpoint[];
+const endpoints=[0,1].map(i=>({id:`output-${i}`,kind:'alsa',name:`房间 ${i}`,online:true,verified:false,bridge_protocol:{major:1,minor:0,transport:"media_pull",negotiated:true,group:true,signal_delta_v1:true},capabilities:{...caps,platform:'linux'}})) as Endpoint[];
 const zones=[0,1].map(i=>({id:`zone-${i}`,endpoint_id:`output-${i}`,name:`房间 ${i}`,status:'paused',volume:1,muted:false,repeat:'off',shuffle:false,position:0,updated_at:0,dsp:{enabled:false,normalize:false,preamp_db:0,balance:0,target_lufs:-14,bands:[]},autoplay:{enabled:false,source:'mixed',fallback_local:true},transitions:{fade_in_ms:0,fade_out_ms:0},queue:[],queue_index:0,track:null})) as Zone[];
 let host:HTMLDivElement,root:Root;
 beforeEach(()=>{vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT',true);host=document.createElement('div');document.body.append(host);root=createRoot(host);});
 afterEach(async()=>{await act(async()=>root.unmount());host.remove();vi.restoreAllMocks();vi.unstubAllGlobals();});
 it('组合在设备列表中只有一个入口，网页与安卓即使声明能力也不能成为同步成员',()=>{
  expect(syncEligible(endpoints[0])).toBe(true);
+ expect(syncEligible({...endpoints[0],bridge_protocol:undefined})).toBe(false);
  expect(syncEligible({...endpoints[0],kind:'browser'})).toBe(false);
  expect(syncEligible({...endpoints[0],capabilities:{...caps,platform:'android'}})).toBe(false);
  expect(syncEligible({...endpoints[0],online:false})).toBe(false);
@@ -104,4 +105,31 @@ it('在线输出不足时在组合页说明原因，省去进入无法提交的�
  await act(async()=>root.render(<DeviceGroups api={api} zones={zones} endpoints={[endpoints[0],{...endpoints[1],online:false}]} selected="zone-0" supported onSelect={vi.fn()} refresh={vi.fn()} onError={vi.fn()}/>));
  expect(host.querySelector('.device-group-notice')?.textContent).toContain('1 个可组合输出');
  expect([...host.querySelectorAll('button')].find(b=>b.textContent==='组合设备')?.disabled).toBe(true);
+});
+
+it("按 Core 协商结果识别网桥，单音区和离线输出不能加入",()=>{
+ const endpoint:Endpoint={...endpoints[0],kind:"embedded",bridge_protocol:{major:1,minor:0,transport:"media_pull",negotiated:true,group:true,signal_delta_v1:true}};
+ expect(syncEligible(endpoint)).toBe(true);
+ expect(syncEligible({...endpoint,bridge_protocol:{...endpoint.bridge_protocol!,transport:"pcm_pull"}})).toBe(true);
+ expect(syncEligible({...endpoint,online:false})).toBe(false);
+ expect(syncEligible({...endpoints[0],bridge_protocol:{...endpoint.bridge_protocol!,transport:"pcm_pull",group:false}})).toBe(false);
+});
+
+
+it('硬件音量使用设备回读的档位与分贝，离线不写硬件',async()=>{
+ const api=new RMusicClient('http://qa-core','qa-token');
+ const base={online:true,volume_control:'device',volume:0.35,muted:false};
+ const members=[
+  {...base,zone_id:'zone-0',name:'Speaker',device_volume:{display_unit:'step',step_index:21,step_count:61}},
+  {...base,zone_id:'zone-1',name:'DAC',device_volume:{display_unit:'db',gain_db:-39}},
+  {...base,zone_id:'zone-2',name:'离线音箱',online:false},
+ ];
+ const group={id:'g',zone_id:'group-zone',endpoint_id:'logical',zone_ids:members.map(m=>m.zone_id),source_zone_id:'zone-0',name:'全屋',phase:'ready',revision:1,members};
+ vi.spyOn(api,'request').mockResolvedValue({items:[group]});
+ await act(async()=>root.render(<DeviceGroups api={api} zones={[]} endpoints={[]} selected="" supported onSelect={vi.fn()} refresh={vi.fn()} onError={vi.fn()}/>));
+ const controls=host.querySelectorAll('.device-group-member');
+ expect(controls[0].textContent).toContain('21/60 档');
+ expect(controls[1].textContent).toContain('-39 dB');
+ expect(controls[2].querySelector('input')?.disabled).toBe(true);
+ expect(controls[2].querySelector('button')?.disabled).toBe(true);
 });

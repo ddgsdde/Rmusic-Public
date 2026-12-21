@@ -11,6 +11,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import com.rmusic.core.child
+import com.rmusic.core.rows
 import com.rmusic.core.hardwareLevel
 import com.rmusic.core.text
 import com.rmusic.nativeapp.AppGraph
@@ -35,6 +36,12 @@ internal fun Modifier.dragOnlyVolume() = pointerInput(Unit) {
 @Composable
 internal fun OutputVolumeSlider(graph: AppGraph, a: Actions, zone: JSONObject, endpoint: JSONObject?) {
     val id = zone.text("id")
+    if (zone.text("endpoint_id").startsWith("group-") || id.startsWith("group-zone-")) {
+        val groups = groupLevelsPage(graph)
+        val group = groups.value.rows().find { it.text("zone_id") == id }
+        if (group != null) MemberLevels(graph, a, group) else Loading(groups)
+        return
+    }
     val offline = id == "offline"
     val mode = endpoint?.child("output_config")?.text("volume_control")
     val hardware = endpoint?.child("device_volume")

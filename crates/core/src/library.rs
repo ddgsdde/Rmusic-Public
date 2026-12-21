@@ -878,7 +878,7 @@ pub(crate) fn probe_track(
     Ok((t, lyrics))
 }
 #[derive(Deserialize, Default)]
-pub struct LyricQuery { source: Option<String>, #[serde(default)] refresh: bool }
+pub struct LyricQuery { source: Option<String>, #[serde(default)] refresh: bool, #[serde(default)] cached_only: bool }
 pub async fn lyrics(
     State(s): State<AppState>,
     a: Auth,
@@ -888,7 +888,9 @@ pub async fn lyrics(
     a.require("read")?;
     let t = get_track(&s, id.clone()).await?;
     let choice = crate::lyric_cache::selection(&s, a.id, id).await?;
-    Ok(Json(crate::lyric_cache::get(s,t,q.source,choice,q.refresh).await?))
+    use crate::lyric_cache::Lookup;
+    let mode = if q.cached_only { Lookup::Cached } else if q.refresh { Lookup::Refresh } else { Lookup::Normal };
+    Ok(Json(crate::lyric_cache::get(s,t,q.source,choice,mode).await?))
 }
 pub async fn set_lyrics(
     State(s): State<AppState>,

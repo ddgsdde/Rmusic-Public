@@ -6,7 +6,7 @@ import { ChevronLeft, ChevronRight, Play } from "lucide-react";
 import { useTrackContextMenu } from "./trackMenuContext";
 import "./PersonalRecommendations.css";
 
-export type Picks = { date: string | null; items: Track[]; reasons: Record<string, string>; scores?:Record<string,number> };
+export type Picks = { exploration?: boolean; pending?: boolean; date: string | null; items: Track[]; reasons: Record<string, string>; scores?:Record<string,number> };
 type Play = (track: Track, tracks: Track[]) => Promise<void>;
 type Seed = Pick<Track, "id" | "title">;
 type SimilarActions = {
@@ -140,20 +140,24 @@ export function PersonalRecommendations({
   );
 }
 
-export function useDailyPlaylist(api: RMusicClient) {
+export function useDailyPlaylist(api: RMusicClient, limit?: number) {
   const [result, setResult] = useState<Picks | null>(null),
     [error, setError] = useState(false);
   const [revision, retry] = useState(0);
   useEffect(() => {
     const abort = new AbortController();
     let reading = false;
+    let refresh: number | undefined;
+    const endpoint = limit ? `/recommendations/explore?limit=${limit}` : "/recommendations/daily";
     async function load() {
       if (reading || document.visibilityState === "hidden") return;
       reading = true;
+      window.clearTimeout(refresh);
       try {
-        const picks = await api.request<Picks>("/recommendations/daily", { signal: abort.signal });
+        const picks = await api.request<Picks>(endpoint, { signal: abort.signal });
         if (!abort.signal.aborted) {
           setResult(picks);
+          if (picks.pending) refresh = window.setTimeout(load, 4000);
           setError(false);
         }
       } catch {
@@ -167,10 +171,11 @@ export function useDailyPlaylist(api: RMusicClient) {
     document.addEventListener("visibilitychange", load);
     return () => {
       abort.abort();
+      window.clearTimeout(refresh);
       clearInterval(timer);
       document.removeEventListener("visibilitychange", load);
     };
-  }, [api, revision]);
+  }, [api, revision, limit]);
   return { result, error, retry };
 }
 type DailyProps = {
@@ -184,7 +189,26 @@ export function DailyPlaylist(props: DailyProps) {
   const daily = useDailyPlaylist(props.api);
   return <DailyShelf {...props} daily={daily}/>;
 }
-export function DailyShelf({api, play, canPlay, onError, onOpen, daily}: DailyProps & {daily: ReturnType<typeof useDailyPlaylist>}) {
+const explorationSizes = [20,40,60,80,100];
+const explorationKey = "rmusic.exploration-limit";
+export function ExplorationShelf(props: DailyProps) {
+  const [limit, setLimit] = useState(() => {
+    try {
+      const value = Number(localStorage.getItem(explorationKey));
+      if (explorationSizes.includes(value)) return value;
+    } catch { /* Storage can be disabled. */ }
+    return 40;
+  });
+  const daily = useDailyPlaylist(props.api, limit);
+  return <DailyShelf {...props} daily={daily} limit={limit} onLimit={value=>{
+    setLimit(value);
+    try { localStorage.setItem(explorationKey,String(value)); } catch { /* Session only. */ }
+  }}/>;
+}
+export function DailyShelf({api, play, canPlay, onError, onOpen, daily, limit, onLimit}: DailyProps & {
+  daily: ReturnType<typeof useDailyPlaylist>; limit?:number; onLimit?:(size:number)=>void
+}) {
+  const heading = limit ? "歌曲探索" : "每日歌单";
   const {result, error, retry} = daily;
   const rail=useRef<HTMLDivElement>(null);
   const menu=useTrackContextMenu();
@@ -194,14 +218,18 @@ export function DailyShelf({api, play, canPlay, onError, onOpen, daily}: DailyPr
     const list=rail.current;
     if(list)list.scrollBy({left:direction*list.clientWidth,behavior:matchMedia("(prefers-reduced-motion: reduce)").matches?"instant":"smooth"});
   };
-  return <section className="personal-daily record-recent" aria-label="每日歌单">
+  return <section className="personal-daily record-recent" aria-label={heading}>
     <header className="section-heading">
-      <h2>每日歌单</h2>
+      <h2>{heading}</h2>
+      {limit && <select aria-label="每日探索数量" value={limit} onChange={e=>onLimit?.(Number(e.target.value))}>
+        {explorationSizes.map(size=><option key={size} value={size}>每天 {size} 首</option>)}
+      </select>}
       <div className="daily-shelf-actions">
+        {tracks.length>0&&result?.pending&&<small className="muted">正在补充…</small>}
         {tracks.length>0&&<button className="text-button" onClick={()=>result&&onOpen(result)}>查看全部 {tracks.length} 首</button>}
         {tracks.length>3&&<>
-          <IconButton label="向左滚动每日歌单" onClick={()=>scroll(-1)}><ChevronLeft size={15}/></IconButton>
-          <IconButton label="向右滚动每日歌单" onClick={()=>scroll(1)}><ChevronRight size={15}/></IconButton>
+          <IconButton label={`向左滚动${heading}`} onClick={()=>scroll(-1)}><ChevronLeft size={15}/></IconButton>
+          <IconButton label={`向右滚动${heading}`} onClick={()=>scroll(1)}><ChevronRight size={15}/></IconButton>
         </>}
         {error&&<button className="text-button" onClick={()=>retry(v=>v+1)}>重试</button>}
       </div>
@@ -211,6 +239,6 @@ export function DailyShelf({api, play, canPlay, onError, onOpen, daily}: DailyPr
         aria-label={`播放 ${track.title}`} onClick={()=>start(track)} onContextMenu={event=>menu?.(event,track)}>
         <Cover api={api} track={track}/><strong title={track.title}>{track.title}</strong><small title={track.artist}><CatalogLink track={track}/></small>
       </button>)}
-    </div>:<p className="muted" role="status">{error?"暂时无法读取":result?"暂无可用曲目":"正在选曲…"}</p>}
+    </div>:<p className="muted" role="status">{error?"暂时无法读取":result&&!result.pending?"暂无可用曲目":"正在选曲…"}</p>}
   </section>;
 }

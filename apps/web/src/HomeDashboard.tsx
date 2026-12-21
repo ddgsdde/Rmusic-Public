@@ -7,7 +7,7 @@ import {CacheTrackButton,TrackStorageBadge,useCacheTracks,useLibraryAvailability
 import {formatTime} from "./lyrics";
 import {Cover,IconButton,quality} from "./components";
 import {DailySpotlight} from "./DailySpotlight";
-import {DailyShelf,useDailyPlaylist,type Picks} from "./PersonalRecommendations";
+import {DailyShelf,ExplorationShelf,useDailyPlaylist,type Picks} from "./PersonalRecommendations";
 import "./LibraryWorkspace.css";
 
 const titles = {
@@ -134,7 +134,7 @@ export function HomeDashboard({api,revision,playbackId,canPlay,currentTrack,play
     <Cover api={api} track={track}/><span><strong>{track.title}</strong><small><CatalogLink track={track}/></small></span><time>{formatTime(track.duration)}</time>
   </button>);
   function render(id:Module):ReactNode {
-    if(id==="daily") return <DailyShelf daily={daily} api={api} canPlay={canPlay} play={play} onError={onError} onOpen={openDaily}/>;
+    if(id==="daily") return <><DailyShelf daily={daily} api={api} canPlay={canPlay} play={play} onError={onError} onOpen={openDaily}/>{exploration}</>;
     if(id==="summary"){
       const now=currentTrack??recent[0];
       const today=stats?.days?.find(day=>day.day===stats.end_day);
@@ -177,10 +177,12 @@ export function HomeDashboard({api,revision,playbackId,canPlay,currentTrack,play
     return (id==="recent_albums"?recentAlbums:data[id])?.map(album=><button key={album.id} className="dashboard-card" onClick={event=>browse("album",album.id,album.title,id!=="recent_albums",albumArtwork(event.currentTarget,album.cover_url))}>
       <Cover api={api} track={{...album,album:album.title}}/><span><strong>{album.title}</strong><small><CatalogLink track={{artist:album.artist,album:album.title}}/></small></span></button>);
   }
+  const exploration = !editing && <ExplorationShelf api={api} canPlay={canPlay} play={play} onError={onError} onOpen={openDaily}/>;
   return <div className="library-home dashboard" data-editing={editing}>
     <header className="dashboard-heading"><h1>首页</h1><div className="library-home-tools"><button aria-pressed={editing} onClick={()=>setEditing(!editing)}><Settings2 size={17}/>{editing?"完成编排":"编排首页"}</button></div></header>
     {!editing&&<DailySpotlight api={api} daily={daily} play={play} canPlay={canPlay} onOpen={openDaily}
       onError={onError} current={currentTrack} playing={playing} openStage={openStage}/>}
+    {layout.hidden.includes("daily")&&exploration}
     {unavailable.length>0&&<div className="dashboard-status" role="status">部分首页资料暂时无法读取 <button onClick={()=>setReload(value=>value+1)}>重试</button></div>}
     {!order.length&&<p className="muted">首页模块已全部隐藏。</p>}
     <div className="dashboard-flow" ref={flow}>{order.map((id,index)=>{

@@ -134,23 +134,21 @@ pub async fn access(s: &AppState, a: &Auth, request: &mut Request) -> ApiResult<
             _ => {}
         }
     }
-    let zones = s
-        .zones
-        .read()
-        .await
-        .values()
-        .filter(|z| z.endpoint_id == endpoint)
-        .cloned()
-        .collect::<Vec<_>>();
-    let track = |id: &str| {
-        zones.iter().any(|z| {
-            z.track.as_ref().is_some_and(|t| t.id == id) || z.queue.iter().any(|t| t.id == id)
-        })
-    };
     if get && matches!(path, "/status" | "/auth/me" | "/bridge/events" | "/zones") {
         return Ok(());
     }
-    if parts.len() >= 2 && parts[0] == "zones" && zones.iter().any(|z| z.id == parts[1]) {
+    if parts.len() >= 2 && parts[0] == "zones"
+        && s.zones.read().await.get(&parts[1]).is_some_and(|z| z.endpoint_id == endpoint)
+    {
+        // A group member may attest only its own active queue boundaries.
+        // The sequence handler also checks the current owner and playback IDs.
+        if parts.len() == 3 && matches!(parts[2].as_str(), "handoff" | "ended")
+            && request.method() == Method::POST
+            && crate::sync_start::active_zone(s, &parts[1]).await
+            && s.bridge_owners.read().await.get(&endpoint) == Some(&a.session_hash)
+        {
+            return Ok(());
+        }
         if get
             || parts.get(2).is_some_and(|s| {
                 matches!(
@@ -162,10 +160,14 @@ pub async fn access(s: &AppState, a: &Auth, request: &mut Request) -> ApiResult<
             return Ok(());
         }
     }
+    let track = async |id: &str| {
+        s.zones.read().await.values().any(|z| z.endpoint_id == endpoint
+            && (z.track.as_ref().is_some_and(|t| t.id == id) || z.queue.iter().any(|t| t.id == id)))
+    };
     if get
         && parts.len() >= 3
         && parts[..2] == ["library", "tracks"]
-        && track(&parts[2])
+        && track(&parts[2]).await
         && parts
             .get(3)
             .is_none_or(|s| matches!(s.as_str(), "audio-info" | "ticket"))
@@ -178,7 +180,7 @@ pub async fn access(s: &AppState, a: &Auth, request: &mut Request) -> ApiResult<
             parts[0].as_str(),
             "media" | "pcm" | "native-pcm" | "native-flac" | "transcode"
         )
-        && track(&parts[1])
+        && track(&parts[1]).await
     {
         return Ok(());
     }

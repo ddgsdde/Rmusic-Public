@@ -492,6 +492,11 @@ impl Db {
             conn.execute_batch("PRAGMA mmap_size=67108864;")?;
         }
         migrate(&mut conn, schema)?;
+        // Optional, rebuildable per-account snapshots, including existing v13 installations.
+        conn.execute_batch("CREATE TABLE IF NOT EXISTS personal_exploration(
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            day TEXT NOT NULL, picks TEXT NOT NULL, requested INTEGER NOT NULL,
+            checked_at INTEGER NOT NULL, PRIMARY KEY(user_id,day));")?;
         // Optional UI data has no dependencies on the library schema. Ensure it
         // also exists on already-current v13 installations without breaking rollback.
         conn.execute_batch("CREATE TABLE IF NOT EXISTS login_art(id INTEGER PRIMARY KEY CHECK(id=1), digest TEXT NOT NULL, data BLOB NOT NULL);")?;

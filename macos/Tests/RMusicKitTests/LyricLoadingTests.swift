@@ -50,3 +50,35 @@ import Testing
     #expect(snapshots.value("/library/albums?offset=0", owner: owner) == nil)
     #expect(snapshots.value("/library/albums?offset=39", owner: owner) != nil)
 }
+
+@Test @MainActor func lyricUpgradePreservesScrollIdentityAndRejectsDowngrades() async throws {
+    let runtime = LyricLoadingRuntime(), store = MusicStore(runtime: runtime)
+    let track = Track(id: "a", title: "A", artist: "QA", album: "", duration: 20, format: "flac", sample_rate: 44100, bit_depth: 16)
+    func waitUntil(_ ready: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(3)
+        while !ready(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(ready())
+    }
+    store.details.update(track, store: store)
+    try await waitUntil { runtime.calls.count == 1 }
+    runtime.calls[0].1.resume(returning: .object(["text":.string("Plain"),"format":.string("plain")]))
+    try await waitUntil { !store.details.loading }
+    let identity = store.details.documentID
+    let notice = JSONValue.object(["type":.string("lyric_available"),"data":.object(["track_id":.string("a")])])
+    store.handleCoreEvent(notice)
+    store.handleCoreEvent(notice)
+    try await waitUntil { runtime.calls.count == 2 }
+    #expect(runtime.calls[1].0.hasSuffix("lyrics?cached_only=true"))
+    #expect(!store.details.loading && store.details.lines.first?.text == "Plain")
+    runtime.finish(1,"Synced")
+    try await waitUntil { store.details.lines.first?.text == "Synced" }
+    #expect(store.details.documentID == identity)
+    #expect(store.details.active(at: 1.5) != nil)
+    store.handleCoreEvent(notice)
+    try await waitUntil { runtime.calls.count == 3 }
+    runtime.calls[2].1.resume(returning: .object(["text":.string("Plain"),"format":.string("plain")]))
+    try await Task.sleep(for: .milliseconds(150))
+    #expect(store.details.lines.first?.text == "Synced")
+    #expect(store.details.documentID == identity)
+    await store.shutdown()
+}

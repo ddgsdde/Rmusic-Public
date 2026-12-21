@@ -200,7 +200,7 @@ fn metadata_candidates(
     Ok(ids)
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Pick {
     #[serde(default)]
     generation: u8,
@@ -258,7 +258,9 @@ async fn generate(
     day: &str,
     limit: usize,
     extend: bool,
+    exploration: Option<&[Pick]>,
 ) -> ApiResult<Vec<Pick>> {
+    let exploring = exploration.is_some();
     let policy = crate::accounts::policy(s, a).await?;
     let predicate = policy.as_ref().map_or_else(|| "1".into(), |p| p.sql("t"));
     let owner = a.id.clone();
@@ -272,6 +274,7 @@ async fn generate(
         return Err(ApiError::missing());
     }
     let providers = platforms(s,policy.as_ref()).await;
+    if exploring && providers.is_empty() { return Ok(vec![]); }
     if let Some(anchor) = anchors.first_mut() {
         fill_genre(s, anchor, &providers).await;
     }
@@ -283,7 +286,8 @@ async fn generate(
         let ids = metadata_candidates(c, &anchors, &predicate)?;
         let mut previous = HashSet::new();
         if daily {
-            let mut stmt = c.prepare("SELECT json_extract(p.value,'$.recording') FROM personal_daily_lists d,json_each(d.picks) p WHERE d.user_id=?1 AND d.day>=date(?2,'-7 days') AND d.day<?2")?;
+            let table = if exploring { "personal_exploration" } else { "personal_daily_lists" };
+            let mut stmt = c.prepare(&format!("SELECT json_extract(p.value,'$.recording') FROM {table} d,json_each(d.picks) p WHERE d.user_id=?1 AND d.day>=date(?2,'-7 days') AND d.day<?2"))?;
             previous = stmt.query_map(params![owner,date], |r| r.get::<_,String>(0))?.collect::<rusqlite::Result<_>>()?;
         }
         let names = collaborators(c, &anchors, &predicate)?;
@@ -320,24 +324,25 @@ async fn generate(
     }
     // A new account (or several recent plays from one album) can yield only one
     // distinct search. Fill the remaining seed slots from other accessible artists.
-    if online && daily && terms.len() < 4 {
+    let seed_count = if exploring { 12 } else { 4 };
+    if online && daily && terms.len() < seed_count {
         let artists = s.db.read(move |c| {
             let mut stmt = c.prepare(&format!("SELECT t.artist FROM tracks t
                 WHERE t.available=1 AND t.source='local' AND t.artist NOT IN ('','未知歌手','Unknown Artist')
-                AND {scope} GROUP BY t.artist ORDER BY MAX(t.created_at) DESC, t.artist LIMIT 8"))?;
+                AND {scope} GROUP BY t.artist ORDER BY MAX(t.created_at) DESC, t.artist LIMIT 20"))?;
             let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
             Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
         }).await?;
         for artist in artists {
             let name = artist.trim().chars().take(144).collect::<String>();
             if !name.is_empty() && !terms.contains(&name) { terms.push(name); }
-            if terms.len() >= 4 { break; }
+            if terms.len() >= seed_count { break; }
         }
     }
     if terms.is_empty() {
         terms.extend(["爵士", "民谣", "流行"].map(str::to_owned));
     }
-    terms.truncate(if daily { 10 } else { 8 });
+    terms.truncate(if exploring { 14 } else if daily { 10 } else { 8 });
     let lookup=async {
         if online && policy.is_none() {
             if let Some(anchor)=anchors.first() {
@@ -362,7 +367,7 @@ async fn generate(
         limit * 3,
         RankOptions {
             cloud: candidates,
-            source: if online {Source::All} else {Source::Local},
+            source: if exploring {Source::Cloud} else if online {Source::All} else {Source::Local},
             personal: Some(Intent {
                 hints,
                 previous,
@@ -376,6 +381,18 @@ async fn generate(
     ranked
         .items
         .retain(|track| track.source == "local" || epochs.contains_key(&track.source));
+    if let Some(existing) = exploration {
+        let mut known = library_identities(s, a).await?;
+        for track in existing.iter().filter_map(|pick| pick.preview.as_ref()) {
+            known.accept(track);
+        }
+        ranked.items.retain(|t| t.source != "local" && known.accept(t));
+        // Keep today's existing daily picks behind fresh discoveries.
+        if let Some(daily) = saved(s, &a.id, day).await? {
+            let daily: HashSet<_> = daily.into_iter().map(|pick| pick.recording).collect();
+            ranked.items.sort_by_key(|t| daily.contains(key(t)));
+        }
+    }
     if daily {
         let mut isrcs = HashSet::new();
         let mut titles = HashSet::new();
@@ -383,6 +400,38 @@ async fn generate(
             let name = (t.artist.trim().to_lowercase(), t.title.trim().to_lowercase());
             titles.insert(name) && crate::music_identity::isrc(&t.provider_data).is_none_or(|id| isrcs.insert(id))
         });
+    }
+    let mut pick = |t: &Track, pending: bool| Pick {
+        generation: if pending { PROVISIONAL } else { DAILY_GENERATION },
+        id: t.id.clone(),
+        recording: key(t).to_owned(),
+        reason: ranked.reasons.remove(&t.id).unwrap_or_default(),
+        epoch: epochs.get(&t.source).copied(),
+        score: ranked.scores.get(&t.id).copied(),
+        preview: (t.source != "local").then(|| t.clone()),
+    };
+    if let Some(existing) = exploration {
+        // Keep the ranked prefix stable. A slow source must not hide the first
+        // playable cards while the rest of a long list is being verified.
+        let mut partial = existing.to_vec();
+        let mut remaining = ranked.items.as_slice();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs((limit as u64 * 4).max(180));
+        while !remaining.is_empty() && partial.len() < limit {
+            let first = partial.is_empty();
+            let size = if first { 4 } else { 20 };
+            let (batch, tail) = remaining.split_at(remaining.len().min(size));
+            remaining = tail;
+            let budget = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if budget.is_zero() { break; }
+            let playable = verified_cloud(s, batch.iter(), budget.min(Duration::from_secs(if first { 20 } else { 90 })),
+                size, limit - partial.len()).await;
+            if playable.is_empty() { continue; }
+            partial.extend(batch.iter().filter(|t| playable.contains(&t.id)).map(|t| pick(t, false)));
+            if partial.len() < limit && !remaining.is_empty() {
+                save_exploration(s, a, day, limit, &partial, false).await?;
+            }
+        }
+        return Ok(partial.split_off(existing.len()));
     }
     let local = ranked.items.iter().filter(|t| t.source == "local").count();
     let target = if daily { (limit / 2).max(limit.saturating_sub(local)) } else { limit };
@@ -407,15 +456,7 @@ async fn generate(
     }
     let picks = ranked.items.iter()
         .take(limit)
-        .map(|t| Pick {
-            generation: if pending { PROVISIONAL } else { DAILY_GENERATION },
-            id: t.id.clone(),
-            recording: key(t).to_owned(),
-            reason: ranked.reasons.remove(&t.id).unwrap_or_default(),
-            epoch: epochs.get(&t.source).copied(),
-            score: ranked.scores.get(&t.id).copied(),
-            preview: (t.source != "local").then(|| t.clone()),
-        })
+        .map(|t| pick(t, pending))
         .collect();
     Ok(picks)
 }
@@ -530,7 +571,7 @@ async fn daily_picks(s: &AppState, a: &Auth, day: &str) -> ApiResult<Vec<Pick>> 
     let previous = if crate::traffic::background() {
         saved(s, &a.id, day).await?.filter(|p| p.first().is_some_and(|t| t.generation == PROVISIONAL))
     } else { None };
-    let mut picks = generate(s, a, None, day, DAILY_SIZE, previous.is_some()).await?;
+    let mut picks = generate(s, a, None, day, DAILY_SIZE, previous.is_some(), None).await?;
     if let Some(previous) = previous {
         let online = |list: &[Pick]| list.iter().filter(|p| p.epoch.is_some()).count();
         if online(&previous) > online(&picks) {
@@ -576,7 +617,7 @@ pub async fn similar(
     if q.track_id.is_empty() || q.track_id.len() > 256 {
         return Err(ApiError::bad("歌曲编号无效"));
     }
-    let picks = generate(&s, &a, Some(q.track_id), &local_day(&s).await, 8, false).await?;
+    let picks = generate(&s, &a, Some(q.track_id), &local_day(&s).await, 8, false, None).await?;
     Ok(Json(present(&s, &a, picks, None).await?))
 }
 async fn refresh_user(s: &AppState, a: Auth, day: &str) {
@@ -596,9 +637,24 @@ async fn refresh_user(s: &AppState, a: Auth, day: &str) {
 pub async fn refresh_due(s: &AppState) {
     let day = local_day(s).await;
     let date = day.clone();
-    let users=s.db.read(move|c|Ok(c.prepare("SELECT u.id,u.username,u.role FROM users u WHERE (u.role<>'external' OR EXISTS(SELECT 1 FROM external_accounts e WHERE e.user_id=u.id AND e.enabled=1)) AND NOT EXISTS(SELECT 1 FROM personal_daily_lists d WHERE d.user_id=u.id AND d.day=?1 AND json_extract(d.picks,'$[0].generation')=?2)")?.query_map(params![date,DAILY_GENERATION],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?)))?.collect::<rusqlite::Result<Vec<_>>>()?)).await;
+    // Pre-warm accounts that used exploration yesterday. An unused account
+    // without a prior list incurs no additional provider traffic.
+    let users = s.db.read(move |c| {
+        let mut query = c.prepare("WITH due AS (
+            SELECT u.id, u.username, u.role,
+              NOT EXISTS(SELECT 1 FROM personal_daily_lists d WHERE d.user_id=u.id AND d.day=?1
+                AND json_extract(d.picks,'$[0].generation')=?2) AS needs_daily,
+              (SELECT y.requested FROM personal_exploration y WHERE y.user_id=u.id AND y.day=date(?1,'-1 day')
+                AND NOT EXISTS(SELECT 1 FROM personal_exploration x WHERE x.user_id=u.id AND x.day=?1)) AS target
+            FROM users u WHERE u.role<>'external' OR EXISTS(
+              SELECT 1 FROM external_accounts e WHERE e.user_id=u.id AND e.enabled=1))
+            SELECT * FROM due WHERE needs_daily OR target IS NOT NULL")?;
+        let rows = query.query_map(params![date, DAILY_GENERATION], |r| Ok((r.get::<_,String>(0)?,
+            r.get::<_,String>(1)?, r.get::<_,String>(2)?, r.get::<_,bool>(3)?, r.get::<_,Option<i64>>(4)?)))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }).await;
     let Ok(users) = users else { return };
-    for (id, username, role) in users {
+    for (id, username, role, needs_daily, target) in users {
         let a = Auth {
             id,
             username,
@@ -608,6 +664,151 @@ pub async fn refresh_due(s: &AppState) {
             session_hash: String::new(),
             scopes: vec!["read".into()],
         };
-        refresh_user(s, a, &day).await;
+        if needs_daily { refresh_user(s, a.clone(), &day).await; }
+        if let Some(limit) = target {
+            let query = Query(ExplorationQuery { limit: Some(limit as usize) });
+            if let Err(e) = explore(State(s.clone()), a, query).await {
+                tracing::debug!("exploration prewarm: {}", e.2);
+            }
+        }
     }
+}
+
+// A library recording may have several provider IDs. Keep previews out of this
+// index: looking at a recommendation must not count as owning it.
+#[derive(Default)]
+struct LibraryIdentities {
+    ids: HashSet<String>,
+    recordings: HashSet<String>,
+    isrcs: HashSet<String>,
+    titles: HashSet<(String, String)>,
+}
+fn title_pair(artist: &str, title: &str) -> (String, String) {
+    let normalize = |v: &str| v.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    (normalize(artist), normalize(title))
+}
+impl LibraryIdentities {
+    fn accept(&mut self, t: &Track) -> bool {
+        let pair = title_pair(&t.artist, &t.title);
+        let isrc = crate::music_identity::isrc(&t.provider_data);
+        if self.ids.contains(&t.id) || self.recordings.contains(key(t))
+            || self.titles.contains(&pair) || isrc.as_ref().is_some_and(|v| self.isrcs.contains(v)) {
+            return false;
+        }
+        self.ids.insert(t.id.clone());
+        self.recordings.insert(key(t).to_owned());
+        self.titles.insert(pair);
+        if let Some(id) = isrc { self.isrcs.insert(id); }
+        true
+    }
+}
+async fn library_identities(s: &AppState, a: &Auth) -> ApiResult<LibraryIdentities> {
+    let scope = crate::accounts::policy(s, a).await?.map_or_else(|| "1".into(), |p| p.sql("t"));
+    let owner = a.id.clone();
+    Ok(s.db.read_catalog(move |c| {
+        let mut known = LibraryIdentities::default();
+        let mut stmt = c.prepare(&format!("SELECT t.id,t.recording_id,t.artist,t.title,t.cached_from_track_id,
+            coalesce(t.provider_data->>'$.identifiers.isrc',t.provider_data->>'$.isrc')
+            FROM tracks t WHERE {scope} AND ((t.available=1 AND (t.source='local' OR t.catalog_browse_only=0))
+            OR EXISTS(SELECT 1 FROM recommendation_feedback f WHERE f.user_id=?1 AND f.track_id=t.id))"))?;
+        let mut rows = stmt.query([owner])?;
+        while let Some(row) = rows.next()? {
+            known.ids.insert(row.get(0)?);
+            let recording: String = row.get(1)?;
+            if !recording.is_empty() { known.recordings.insert(recording); }
+            known.titles.insert(title_pair(&row.get::<_,String>(2)?,&row.get::<_,String>(3)?));
+            if let Some(id) = row.get::<_,Option<String>>(4)? { known.ids.insert(id); }
+            if let Some(raw) = row.get::<_,Option<String>>(5)? {
+                if let Some(code) = crate::music_identity::isrc(&json!({"isrc":raw})) { known.isrcs.insert(code); }
+            }
+        }
+        for id in c.prepare("SELECT track_id FROM cache_entries WHERE complete=1")?
+            .query_map([], |row|row.get::<_,String>(0))? { known.ids.insert(id?); }
+        Ok(known)
+    }).await?)
+}
+
+#[derive(Deserialize)]
+pub struct ExplorationQuery { limit: Option<usize> }
+
+async fn extend_exploration(s:&AppState, a:&Auth, day:&str, target:usize, mut picks:Vec<Pick>) -> ApiResult<()> {
+    let generated = generate(s, a, None, day, target, true, Some(&picks)).await?;
+    let mut known = library_identities(s, a).await?;
+    picks.retain(|pick| pick.preview.as_ref().is_some_and(|t| known.accept(t)));
+    for pick in generated {
+        if picks.len() >= target { break; }
+        if pick.preview.as_ref().is_some_and(|t| known.accept(t)) { picks.push(pick); }
+    }
+    save_exploration(s, a, day, target, &picks, true).await
+}
+
+async fn save_exploration(s: &AppState, a: &Auth, day: &str, target: usize, picks: &[Pick], complete: bool) -> ApiResult<()> {
+    let checked = if complete { Utc::now().timestamp() } else { 0 };
+    let raw = serde_json::to_string(picks).map_err(anyhow::Error::from)?;
+    let (owner,date) = (a.id.clone(),day.to_owned());
+    s.db.run(move |c| {
+        let tx = c.transaction()?;
+        tx.execute("INSERT INTO personal_exploration(user_id,day,picks,requested,checked_at)
+            VALUES(?1,?2,?3,?4,?5) ON CONFLICT(user_id,day) DO UPDATE SET
+            picks=excluded.picks, requested=excluded.requested, checked_at=excluded.checked_at",
+            params![owner,date,raw,target as i64,checked])?;
+        tx.execute("DELETE FROM personal_exploration WHERE user_id=?1 AND day<date(?2,'-7 days')",params![owner,date])?;
+        tx.commit()?;
+        Ok(())
+    }).await?;
+    Ok(())
+}
+
+pub async fn explore(State(s):State<AppState>, a:Auth, Query(q):Query<ExplorationQuery>) -> ApiResult<Json<Value>> {
+    a.require("read")?;
+    let limit = q.limit.unwrap_or(40);
+    if !(20..=100).contains(&limit) { return Err(ApiError::bad("探索数量应在 20 到 100 首之间")); }
+    let day = local_day(&s).await;
+    let lock = {
+        let mut locks = s.daily_locks.lock().await;
+        locks.retain(|_, v| v.strong_count() > 0);
+        let entry = locks.entry(format!("explore:{}:{day}",a.id)).or_default();
+        entry.upgrade().unwrap_or_else(|| {
+            let lock = Arc::new(Mutex::new(()));
+            *entry = Arc::downgrade(&lock);
+            lock
+        })
+    };
+    let guard = lock.try_lock_owned().ok();
+    let (owner,date) = (a.id.clone(), day.clone());
+    let (raw, requested, checked) = s.db.read(move |c| {
+        Ok(c.query_row("SELECT picks,requested,checked_at FROM personal_exploration WHERE user_id=?1 AND day=?2",
+            params![owner,date],|r| Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)? as usize,r.get::<_,i64>(2)?)))
+            .optional()?.unwrap_or(("[]".into(),0,0)))
+    }).await?;
+    let mut picks:Vec<Pick> = serde_json::from_str(&raw).map_err(anyhow::Error::from)?;
+    let saved_count = picks.len();
+    if !picks.is_empty() {
+        let mut known = library_identities(&s,&a).await?;
+        let enabled = platforms(&s,crate::accounts::policy(&s,&a).await?.as_ref()).await;
+        picks.retain(|p| p.preview.as_ref().is_some_and(|t| enabled.contains(&t.source) && known.accept(t)));
+    }
+    let mut result = present(&s,&a,picks.iter().take(limit).cloned().collect(),Some(day.clone())).await?;
+    let count = result["items"].as_array().map_or(0,Vec::len);
+    let pending = count < limit && (guard.is_none() || count < saved_count || limit > requested || Utc::now().timestamp() - checked > 900);
+    if pending {
+        if let Some(guard) = guard {
+            let policy = crate::accounts::policy(&s,&a).await?;
+            let valid = result["items"].as_array().unwrap().iter()
+                .filter_map(|t|t["id"].as_str()).collect::<HashSet<_>>();
+            picks.retain(|p| valid.contains(p.id.as_str()));
+            tokio::spawn(async move {
+                let _guard = guard;
+                let job = crate::accounts::scope::REQUEST.scope((a.clone(),policy),
+                    extend_exploration(&s,&a,&day,limit,picks));
+                if let Err(err) = crate::traffic::BACKGROUND.scope(true,job).await {
+                    tracing::warn!("exploration unavailable: {}",err.2);
+                }
+            });
+        }
+    }
+    result["pending"] = json!(pending);
+    result["limit"] = json!(limit);
+    result["exploration"] = json!(true);
+    Ok(Json(result))
 }

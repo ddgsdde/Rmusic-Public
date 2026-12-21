@@ -16,6 +16,10 @@ fn lines(text: &str) -> Option<Vec<(f64, &str)>> {
     Some(rows)
 }
 
+pub(crate) fn has_line_times(text: &str) -> bool {
+    lines(text).is_some_and(|rows| !rows.is_empty())
+}
+
 fn key(text: &str) -> String {
     text.chars().filter(|ch| ch.is_alphanumeric()).flat_map(char::to_lowercase).collect()
 }

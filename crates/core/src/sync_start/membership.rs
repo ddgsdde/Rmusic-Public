@@ -30,7 +30,7 @@ pub(super) async fn prepare(job:&Job,registry:&Registry,s:&AppState,ids:&[String
         else {
             zone.renew_playback();let generation=next_start_generation(0);
             let token=json!({"version":1,"plan_id":job.request.request_id,"generation":generation,"core_clock_id":estimate["core_clock_id"],"host_clock_id":estimate["host_clock_id"],"expires_host_ns":host_time(&estimate,now+PREPARE_NS)?});
-            result.push(Member{requested_rate_ppm:0.,clock:clock_feedback::Binding::Unseen,playback_id:zone.playback_id.clone().unwrap(),uncertainty:estimate["network_uncertainty_ns"].as_u64().unwrap_or(250_000_000),host_deadline:0,original,zone,tx,token,manual_power,phase:"paused".into(),rate:0,frames:0,gate:Value::Null,last_seen:now,final_report:true});
+            result.push(Member{delay_ns:0,pcm:None,requested_rate_ppm:0.,clock:clock_feedback::Binding::Unseen,playback_id:zone.playback_id.clone().unwrap(),uncertainty:estimate["network_uncertainty_ns"].as_u64().unwrap_or(250_000_000),host_deadline:0,original,zone,tx,token,manual_power,phase:"paused".into(),rate:0,frames:0,gate:Value::Null,last_seen:now,final_report:true});
         }
     }Ok(result)
 }

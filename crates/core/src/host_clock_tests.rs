@@ -20,7 +20,7 @@ async fn programme_clock_exchange_is_owned_one_use_and_cleared_on_replacement_or
     let server=tokio::spawn(async move{axum::serve(listener,app).await.unwrap();});
     let mut request=format!("ws://{address}/api/v1/bridge/events").into_client_request().unwrap();request.headers_mut().insert("Authorization",format!("Bearer {}",f.token).parse().unwrap());
     let(mut socket,_)=tokio_tungstenite::connect_async(request.clone()).await.unwrap();
-    socket.send(Message::Text(json!({"type":"register","protocol_version":1,"endpoint":{"id":"clock-qa","capabilities":{"host_clock_v1":true,"device_clock_v1":true,"strict_sync":false}}}).to_string().into())).await.unwrap();
+    socket.send(Message::Text(json!({"type":"register","protocol_version":1,"rbp":{"major":1,"minor":0,"transport":"media_pull"},"endpoint":{"bridge_version":"1.0.0","id":"clock-qa","capabilities":{"http_pull":true,"playback_instance":true,"host_clock_v1":true,"device_clock_v1":true,"strict_sync":false}}}).to_string().into())).await.unwrap();
     let p=next(&mut socket,"clock_probe").await;let host=uuid::Uuid::new_v4().to_string();let offset=5_000_000_000u64;
     let t2=crate::clock::now_ns()+offset;let mut reply=p.clone();reply["type"]=json!("clock_reply");reply["host_clock_id"]=json!(host);reply["t2_ns"]=json!(t2);reply["t3_ns"]=json!(crate::clock::now_ns()+offset);
     let power=json!({"host_id":uuid::Uuid::new_v4().to_string(),"generation":9,"wake_generation":2});reply["group_power"]=power.clone();
@@ -37,7 +37,7 @@ async fn programme_clock_exchange_is_owned_one_use_and_cleared_on_replacement_or
     let mut stale=device.clone();stale["monotonic_ns"]=json!(stamp+600_000_000u64);socket.send(Message::Text(stale.to_string().into())).await.unwrap();barrier(&mut socket).await;assert!(f.s.endpoints.read().await["clock-qa"]["device_clock_calibration"].is_null());
     socket.send(Message::Text(device.to_string().into())).await.unwrap();barrier(&mut socket).await;
     let(mut replacement,_)=tokio_tungstenite::connect_async(request).await.unwrap();
-    replacement.send(Message::Text(json!({"type":"register","protocol_version":1,"endpoint":{"id":"clock-qa","clock_calibration":{"forged":true},"device_clock_calibration":{"forged":true},"capabilities":{"host_clock_v1":false}}}).to_string().into())).await.unwrap();next(&mut replacement,"registered").await;
+    replacement.send(Message::Text(json!({"type":"register","protocol_version":1,"rbp":{"major":1,"minor":0,"transport":"media_pull"},"endpoint":{"bridge_version":"1.0.0","id":"clock-qa","clock_calibration":{"forged":true},"device_clock_calibration":{"forged":true},"capabilities":{"http_pull":true,"playback_instance":true,"host_clock_v1":false}}}).to_string().into())).await.unwrap();next(&mut replacement,"registered").await;
     socket.send(Message::Text(device.to_string().into())).await.unwrap();socket.send(Message::Text(json!({"type":"clock","endpoint_id":"clock-qa","forged":true}).to_string().into())).await.unwrap();socket.send(Message::Text(reply.to_string().into())).await.unwrap();barrier(&mut socket).await;
     let endpoint=f.s.endpoints.read().await["clock-qa"].clone();assert!(endpoint["clock_calibration"].is_null());assert!(endpoint["device_clock_calibration"].is_null());assert!(endpoint["clock"]["forged"].is_null());assert!(endpoint["group_power"].is_null());
     socket.close(None).await.unwrap();replacement.close(None).await.unwrap();

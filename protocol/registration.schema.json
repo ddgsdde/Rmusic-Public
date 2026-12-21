@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "R-Music Bridge Protocol 1.0 / negotiated registration",
+  "description": "The extension only. Full profile ranges, account scope and current session identity are verified by Core.",
+  "type": "object",
+  "required": ["type", "protocol_version", "rbp"],
+  "properties": {
+    "type": {"enum": ["register", "registered"]},
+    "protocol_version": {"const": 1},
+    "rbp": {
+      "type": "object",
+      "required": ["major", "minor", "transport"],
+      "properties": {
+        "major": {"const": 1},
+        "minor": {"type": "integer", "minimum": 0, "maximum": 65535},
+        "transport": {"enum": ["pcm_pull", "media_pull"]},
+        "signal_delta_v1": {"type": "boolean"}
+      }
+    }
+  },
+  "if": {"properties": {"type": {"const": "register"}}},
+  "then": {
+    "required": ["endpoint"],
+    "properties": {
+      "endpoint": {
+        "type": "object", "required": ["id", "capabilities", "bridge_version"],
+        "properties": {
+          "bridge_version": {"type":"string","pattern":"^(0|[1-9][0-9]{0,8})([.](0|[1-9][0-9]{0,8})){2}$","not":{"pattern":"[^0-9.]" }},
+          "id": {"type": "string", "minLength": 1, "maxLength": 200, "not": {"const": "browser-local"}},
+          "capabilities": {"type": "object"}
+        }
+      }
+    },
+    "if": {"properties": {"rbp": {"properties": {"transport": {"const": "pcm_pull"}}}}},
+    "then": {"properties": {"endpoint": {"properties": {"capabilities": {
+      "required": ["embedded_pcm_v1"], "properties": {"embedded_pcm_v1": {"type": "object"}}
+    }}}}},
+    "else": {"properties": {"endpoint": {"properties": {"capabilities": {
+      "required": ["http_pull", "playback_instance"], "not": {"required": ["embedded_pcm_v1"]},
+      "properties": {"http_pull": {"const": true}, "playback_instance": {"const": true}}
+    }}}}}
+  },
+  "else": {
+    "required": ["endpoint_id"],
+    "properties": {
+      "endpoint_id": {"type": "string", "minLength": 1},
+      "rbp": {
+        "required": ["group", "negotiated", "signal_delta_v1"],
+        "properties": {"negotiated": {"const": true}, "group": {"type": "boolean"}, "minor": {"const": 0}},
+        "description": "Core computes group from scheduling, queue and clock capabilities for either transport."
+      }
+    }
+  }
+}

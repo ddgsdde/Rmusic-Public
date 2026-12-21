@@ -18,10 +18,9 @@ struct GroupRequest: Codable {
       && ["control", "cancel", "recovery", "rate"].contains(String(parts[3]))
   }
   static func eligible(_ endpoint: JSONValue) -> Bool {
-    endpoint["online"].boolean
-      && [
-        "playback_instance", "scheduled_start_v1", "scheduled_queue_v1", "group_output_v2",
-        "group_output_final_v2", "measured_listens_v2", "device_clock_v1", "programme_clock_v1",
-      ].allSatisfy { endpoint["capabilities"][$0].boolean }
+    guard endpoint["online"].boolean else { return false }
+    let protocolInfo = endpoint["bridge_protocol"]
+    return protocolInfo["major"] == .number(1) && protocolInfo["negotiated"].boolean
+      && ["media_pull", "pcm_pull"].contains(protocolInfo["transport"].text) && protocolInfo["group"].boolean
   }
 }

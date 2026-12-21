@@ -5,7 +5,7 @@ use std::sync::{atomic::{AtomicU64,Ordering},Arc};
 #[derive(Clone,Copy,Debug,Serialize,Deserialize,PartialEq,Eq)]
 #[serde(rename_all="snake_case")]
 #[repr(u64)]
-pub enum Source {WasapiTicks=1,AlsaFrames,AlsaNativeWords,AsioFrames,AsioDsdBits,AndroidFrames,CoreAudioFrames}
+pub enum Source {WasapiTicks=1,AlsaFrames,AlsaNativeWords,AsioFrames,AsioDsdBits,AndroidFrames,CoreAudioFrames,#[serde(rename="i2s_frames")] I2sFrames}
 #[derive(Clone,Copy,Debug,Serialize,Deserialize,PartialEq,Eq)]
 #[serde(rename_all="snake_case")]
 #[repr(u64)]
@@ -67,7 +67,7 @@ impl Feedback {
             let current=self.current.load(Ordering::SeqCst);if current==0{return None;}
             let version=self.sequence.load(Ordering::SeqCst);if version%2!=0{continue;}
             let epoch=self.epoch.load(Ordering::SeqCst);let meta=self.meta.load(Ordering::SeqCst);
-            let source=match meta&255{1=>Source::WasapiTicks,2=>Source::AlsaFrames,3=>Source::AlsaNativeWords,4=>Source::AsioFrames,5=>Source::AsioDsdBits,6=>Source::AndroidFrames,7=>Source::CoreAudioFrames,_=>return None};
+            let source=match meta&255{1=>Source::WasapiTicks,2=>Source::AlsaFrames,3=>Source::AlsaNativeWords,4=>Source::AsioFrames,5=>Source::AsioDsdBits,6=>Source::AndroidFrames,7=>Source::CoreAudioFrames,8=>Source::I2sFrames,_=>return None};
             let domain=match (meta>>8)&255{1=>Domain::Qpc,2=>Domain::Monotonic,3=>Domain::DriverOpaque,4=>Domain::MachAbsolute,_=>return None};
             let sample=Sample{version:1,epoch,source,timestamp_domain:domain,counter:self.counter.load(Ordering::SeqCst),nominal_frequency_hz:self.frequency.load(Ordering::SeqCst),device_time_ns:self.stamp.load(Ordering::SeqCst),host_read_before_ns:self.before.load(Ordering::SeqCst),host_read_after_ns:self.after.load(Ordering::SeqCst),running:meta&(1<<16)!=0,programme:{let rate=self.programme_rate.load(Ordering::SeqCst) as u32;(rate>0).then(||Programme{frames:self.programme_frames.load(Ordering::SeqCst),sample_rate:rate})}};
             if self.sequence.load(Ordering::SeqCst)==version&&epoch==current&&self.current.load(Ordering::SeqCst)==current{return Some(sample);}

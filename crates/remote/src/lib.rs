@@ -15,3 +15,5 @@ pub mod tunnel;
 pub mod vault;
 #[cfg(target_os = "macos")]
 mod underlay;
+
+pub mod bridge_protocol;

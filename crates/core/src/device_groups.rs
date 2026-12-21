@@ -1,5 +1,6 @@
 //! Persistent logical output devices. Member queues are leases, never the group's queue.
 mod transport;
+pub(crate) mod levels;
 mod members;
 pub(crate) mod transfer;
 pub use members::edit;
@@ -27,6 +28,8 @@ pub(crate) struct Group {
     pub zone_id: String,
     pub endpoint_id: String,
     pub zone_ids: Vec<String>,
+    #[serde(default)]
+    pub delays: std::collections::BTreeMap<String,i32>,
     pub source_zone_id: String,
     pub revision: u64,
     pub phase: String,
@@ -153,24 +156,7 @@ pub(crate) async fn endpoint_guard(s: &AppState, endpoint: &str) -> ApiResult<()
     Ok(())
 }
 pub(crate) fn eligible(e: &Value) -> bool {
-    let kind = e["kind"].as_str().unwrap_or("");
-    let platform = e["capabilities"]["platform"].as_str().unwrap_or("");
-    !matches!(kind, "browser" | "android" | "group")
-        && !matches!(platform, "android" | "ios")
-        && matches!(kind, "coreaudio" | "wasapi" | "asio" | "alsa")
-        && [
-            "playback_instance",
-            "scheduled_start_v1",
-            "scheduled_queue_v1",
-            "group_output_v2",
-            "group_output_final_v2",
-            "measured_listens_v2",
-            "host_clock_v1",
-            "device_clock_v1",
-            "programme_clock_v1",
-        ]
-        .iter()
-        .all(|k| e["capabilities"][*k] == true)
+    rmusic_remote::bridge_protocol::group_eligible(e)
 }
 pub(crate) async fn publish_endpoint(s: &AppState, g: &Group) -> ApiResult<()> {
     let zones = s.zones.read().await;
@@ -198,7 +184,7 @@ pub(crate) async fn publish_endpoint(s: &AppState, g: &Group) -> ApiResult<()> {
 }
 fn public(g: &Group, zones: &std::collections::HashMap<String, Zone>, endpoints: &std::collections::HashMap<String, Value>) -> Value {
     let members = g.zone_ids.iter().filter_map(|id| zones.get(id))
-        .map(|zone| public_member(zone, endpoints.get(&zone.endpoint_id))).collect::<Vec<_>>();
+        .map(|zone| public_member(g,zone, endpoints.get(&zone.endpoint_id))).collect::<Vec<_>>();
     json!({"id":g.id,"name":g.name,"zone_id":g.zone_id,"endpoint_id":g.endpoint_id,"zone_ids":g.zone_ids,"source_zone_id":g.source_zone_id,"revision":g.revision,"phase":g.phase,"error":g.error,"job_id":g.job_id,"members":members})
 }
 async fn details(s: &AppState, group: &Group) -> Value {
@@ -206,8 +192,10 @@ async fn details(s: &AppState, group: &Group) -> Value {
     let endpoints = s.endpoints.read().await;
     public(group, &zones, &endpoints)
 }
-fn public_member(zone: &Zone, endpoint: Option<&Value>) -> Value {
-    json!({"zone_id":zone.id,"name":zone.name,"online":endpoint.is_some_and(|e|e["online"]==true),"volume":zone.volume,"muted":zone.muted})
+fn public_member(g:&Group,zone: &Zone, endpoint: Option<&Value>) -> Value {
+    let mut row=levels::describe(zone,endpoint);
+    row["delay_ms"]=json!(g.delays.get(&zone.id).copied().unwrap_or_default());
+    row
 }
 pub async fn list(State(s): State<AppState>, a: Auth) -> ApiResult<Json<Value>> {
     family(&a, "read")?;
@@ -228,6 +216,40 @@ pub async fn list(State(s): State<AppState>, a: Auth) -> ApiResult<Json<Value>> 
     Ok(Json(json!({"items":items})))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Delay { delay_ms:i32 }
+
+pub async fn member_delay(
+    State(s):State<AppState>,a:Auth,Path((group,id)):Path<(String,String)>,Json(input):Json<Delay>,
+)->ApiResult<Json<Value>> {
+    family(&a,"control")?;
+    if !(-500..=500).contains(&input.delay_ms){return Err(ApiError::bad("延迟校正范围为 -500 至 +500 ms"));}
+    let _operation=s.device_group_lock.lock().await;
+    let mut group=load(&s,&group).await?.filter(|g|!g.deleted && g.zone_ids.contains(&id)).ok_or_else(ApiError::missing)?;
+    if group.delays.get(&id).copied().unwrap_or_default()!=input.delay_ms {
+        group.delays.insert(id.clone(),input.delay_ms);
+        save(&s,&group).await?;
+    }
+    let zones=s.zones.read().await;
+    let zone=zones.get(&id).ok_or_else(ApiError::missing)?;
+    Ok(Json(public_member(&group,zone,s.endpoints.read().await.get(&zone.endpoint_id))))
+}
+
+// Signed offsets are relative: advance by delaying the remaining members.
+// Snapshot once per commit so changing a setting never edits a live clock.
+pub(crate) async fn offsets(s:&AppState,job:&str)->anyhow::Result<std::collections::BTreeMap<String,u64>> {
+    let job=job.to_owned();
+    s.db.read(move|c|{
+        let raw=c.query_row("SELECT data FROM device_groups WHERE job_id=?1",[job],|r|r.get::<_,String>(0)).optional()?;
+        let Some(raw)=raw else{return Ok(Default::default())};
+        let g:Group=serde_json::from_str(&raw)?;
+        let value=|id:&String|g.delays.get(id).copied().unwrap_or_default().clamp(-500,500);
+        let base=g.zone_ids.iter().map(value).min().unwrap_or_default();
+        Ok(g.zone_ids.iter().map(|id|(id.clone(),(value(id)-base) as u64 * 1_000_000)).collect())
+    }).await
+}
+
 pub async fn member_volume(
     State(s): State<AppState>,
     a: Auth,
@@ -236,11 +258,16 @@ pub async fn member_volume(
 ) -> ApiResult<Json<Value>> {
     family(&a, "control")?;
     let _operation = s.device_group_lock.lock().await;
-    let _zone = s.zone_lock.lock().await;
     let group = load(&s, &group).await?.filter(|g| !g.deleted).ok_or_else(ApiError::missing)?;
     if !group.zone_ids.contains(&id) { return Err(ApiError::missing()); }
     let (volume, muted) = crate::sync_start::volume_fields(&body)?
         .ok_or_else(|| ApiError::bad("请指定成员音量或静音"))?;
+    if levels::hardware(&s,&id,volume,muted).await? {
+        let zones=s.zones.read().await;
+        let zone=zones.get(&id).ok_or_else(ApiError::missing)?;
+        return Ok(Json(public_member(&group,zone,s.endpoints.read().await.get(&zone.endpoint_id))));
+    }
+    let _zone=s.zone_lock.lock().await;
     let zone = if let Some(zone) = crate::sync_start::volume_patch(&s, &id, &body).await? {
         zone
     } else {
@@ -252,7 +279,7 @@ pub async fn member_volume(
     };
     s.emit("device_groups", json!({}));
     let endpoints = s.endpoints.read().await;
-    Ok(Json(public_member(&zone, endpoints.get(&zone.endpoint_id))))
+    Ok(Json(public_member(&group,&zone, endpoints.get(&zone.endpoint_id))))
 }
 pub async fn create(
     State(s): State<AppState>,
@@ -327,7 +354,7 @@ async fn create_inner(
             || !ids.insert(z.endpoint_id.clone())
             || !s.bridges.read().await.contains_key(&z.endpoint_id)
         {
-            return Err(ApiError::bad("请选择在线且支持同步的 Mac、Windows 原生输出或 Linux 网桥。网页与安卓不能作为同步成员。"));
+            return Err(ApiError::bad("请选择在线且支持同步的原生输出或网桥。仅支持单音区 PCM 的设备不能加入组合。"));
         }
         if crate::sync_start::active_zone(&s, id).await {
             return Err(ApiError::bad("输出仍在旧的分组任务中，请先结束旧任务。"));
@@ -357,6 +384,7 @@ async fn create_inner(
         zone_id: virtual_zone.id.clone(),
         endpoint_id: virtual_zone.endpoint_id.clone(),
         zone_ids: input.zone_ids,
+        delays: Default::default(),
         source_zone_id: input.source_zone_id,
         revision: 1,
         phase: "joining".into(),

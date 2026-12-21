@@ -7,7 +7,7 @@ import {Modal} from "./components";
 import {outputLabel,zoneDisplayName} from "./outputLabels";
 import {syncEligible,type DeviceGroup,type GroupVolumeMember} from "./deviceGroupModel";
 import {clientId} from "./clientId";
-import {VolumeControl} from "./VolumeControl";
+import {MemberControl} from "./GroupOutputControls";
 type Draft={create:boolean;request_id:string;name:string;zone_ids:string[];source_zone_id:string};
 export function DeviceGroups({preset,api,zones,endpoints,selected,supported,onSelect,refresh,onError}:{api:RMusicClient;zones:Zone[];endpoints:Endpoint[];selected:string;supported:boolean;onSelect:(id:string)=>void;refresh:()=>Promise<unknown>;onError:(error:unknown)=>void;preset?:{ids:string[];name?:string;key:number}}){
  const[editingGroup,setEditingGroup]=useState<DeviceGroup>();
@@ -45,7 +45,7 @@ export function DeviceGroups({preset,api,zones,endpoints,selected,supported,onSe
   const known=draft?.create&&value.items.find(group=>group.id===draft.request_id);
   if(known&&known.phase!=="joining")await complete(known,true);
  }
- useEffect(()=>{setGroups([]);setEditing(false);setEditingGroup(undefined);setNotice("");pending.current=null;void load().catch(onError);const changed=()=>{if(presentationVisible())void load().catch(()=>{});};window.addEventListener("rmusic-device-groups-changed",changed);const timer=setInterval(changed,60000);return()=>{request.current?.abort();clearInterval(timer);window.removeEventListener("rmusic-device-groups-changed",changed);};},[api,supported]);
+ useEffect(()=>{setGroups([]);setEditing(false);setEditingGroup(undefined);setNotice("");pending.current=null;void load().catch(onError);const changed=()=>{if(presentationVisible())void load().catch(()=>{});};window.addEventListener("rmusic-device-groups-changed",changed);const timer=setInterval(changed,10000);return()=>{request.current?.abort();clearInterval(timer);window.removeEventListener("rmusic-device-groups-changed",changed);};},[api,supported]);
  function open(group?:DeviceGroup){
   const initial=available.some(zone=>zone.id===selected)?selected:"";
   setEditingGroup(group);setRooms(group?[...group.zone_ids]:initial?[initial]:[]);
@@ -74,30 +74,25 @@ export function DeviceGroups({preset,api,zones,endpoints,selected,supported,onSe
   finally{if(current.current===api){setBusy(false);if(request.current===controller)request.current=null;}}
  }
  async function remove(){if(!dissolve||busy)return;setBusy(true);const value=dissolve;try{await api.delete(`/device-groups/${encodeURIComponent(value.id)}`);if(current.current!==api)return;setDissolve(undefined);await load();await refresh();if(selected===value.zone_id)onSelect(value.source_zone_id);setNotice("组合已拆开，各设备原来的队列与播放顺序已恢复。");}catch(error){if(current.current===api)onError(error);}finally{if(current.current===api)setBusy(false);}}
- async function memberVolume(group:DeviceGroup,member:GroupVolumeMember,fields:Partial<Pick<GroupVolumeMember,"volume"|"muted">>){
-  try{
-   const updated=await api.patch<GroupVolumeMember>(`/device-groups/${encodeURIComponent(group.id)}/members/${encodeURIComponent(member.zone_id)}/volume`,fields);
+ function accept(group:DeviceGroup,updated:GroupVolumeMember){
    if(current.current===api)setGroups(items=>items.map(item=>item.id===group.id?{...item,members:item.members?.map(row=>row.zone_id===updated.zone_id?updated:row)}:item));
-  }catch(error){if(current.current===api)onError(error);}
  }
  return <section className="device-groups-page">
-  <header className="device-groups-heading"><div><h1>设备组合</h1><p>多个输出共用一条播放队列。</p></div><button className="primary" disabled={!supported||busy||availableCount<2} onClick={()=>open()}><Plus size={18}/>组合设备</button></header>
+  <header className="device-groups-heading"><div><h1>设备组合</h1><p>音量独立调节。延迟校正为负时提前，为正时延后，下次起播生效。</p></div><button className="primary" disabled={!supported||busy||availableCount<2} onClick={()=>open()}><Plus size={18}/>组合设备</button></header>
   {!supported&&<p role="status" className="device-group-notice">当前 Core 尚未提供设备组合，请更新 Core 后使用。</p>}
   {supported&&availableCount<2&&<p role="status" className="device-group-notice">当前有 {availableCount} 个可组合输出。请连接至少两个支持同步的局域网输出。</p>}
   {notice&&!editing&&<p role="status" className="device-group-notice">{notice}</p>}
   <div className="device-group-cards">{groups.map(group=>{const zone=zoneById.get(group.zone_id),online=endpointById.get(group.endpoint_id)?.online;return <article className="device-group-card" key={group.id}>
    <header><span className="device-group-symbol"><Layers3 size={25}/></span><div><h2>{group.name}</h2><p>{group.zone_ids.length} 个输出 · {online?zone?.status==="playing"?"同步播放中":"在线":"部分输出离线"}</p></div>{selected===group.zone_id&&<Check size={19}/>}</header>
-   <div className="device-group-members">{group.members?.map(member=><div className="device-group-member" key={member.zone_id}>
-    <span><Speaker size={14}/>{member.name}{!member.online&&<small>离线</small>}</span>
-    <VolumeControl scope={`${group.id}:${member.zone_id}`} value={member.volume} muted={member.muted} label={`${member.name} 音量`} change={volume=>memberVolume(group,member,{volume})} mute={()=>void memberVolume(group,member,{muted:!member.muted})}/>
-    <output>{Math.round(member.volume*100)}%</output>
-   </div>)??group.zone_ids.map((id,index)=>{const z=zoneById.get(id);return <span key={id}><Speaker size={14}/>{z?outputLabel(z,endpointById.get(z.endpoint_id),{}):`输出 ${index+1}`}</span>;})}</div>
+   <div className="device-group-members">{group.members?.map(member=><MemberControl key={member.zone_id} api={api} group={group} member={member} accept={updated=>accept(group,updated)} onError={onError}/>)??group.zone_ids.map((id,index)=>{const z=zoneById.get(id);return <span key={id}><Speaker size={14}/>{z?outputLabel(z,endpointById.get(z.endpoint_id),{}):`输出 ${index+1}`}</span>;})}</div>
    {zone?.track&&<p className="device-group-current">{zone.track.title}<small>{zone.queue.length} 首歌曲</small></p>}
    {group.error&&<p role="alert" className="form-error">{group.error}</p>}
    <footer><button className={selected===group.zone_id?"selected":"primary"} disabled={busy||!zone} onClick={()=>onSelect(group.zone_id)}>{selected===group.zone_id?"当前播放设备":online?"在这里听":"查看队列"}</button><button disabled={busy} onClick={()=>open(group)}>调整成员</button><button disabled={busy} onClick={()=>setDissolve(group)}><Unplug size={15}/>拆开</button></footer>
   </article>;})}</div>
   {supported&&!groups.length&&availableCount>=2&&<p className="device-group-empty">还没有组合。可以选择两个到四个输出，共享播放队列。</p>}
-  <p className="device-group-footnote">安卓和网页可以控制组合。同步播放需要支持同步的原生输出或 Linux 网桥。</p>
+  <p className="device-group-footnote">可混合选择支持同步的电脑网桥和嵌入式音箱。安卓和网页可以控制组合。</p>
+  {endpoints.filter(e=>e.online&&e.bridge_protocol?.transport==="pcm_pull"&&!e.bridge_protocol.group).map(e=>
+    <p className="device-group-footnote" key={e.id}>{e.name} 当前仅支持单独播放，需升级支持组合同步的固件。</p>)}
   {editing&&<QuickSettings title={editingGroup?"调整组合成员":"组合为一个设备"} onClose={closeEditor}>
    <div className="device-group-editor"><div className="device-group-fields"><label>设备名称<input value={name} maxLength={80} disabled={busy||!!pending.current} placeholder="例如：客厅与书房" onChange={e=>setName(e.target.value)}/></label><p>{editingGroup?"调整后保留组合的队列与进度。移出的设备会恢复原队列。":"选择同一局域网中的二至四个输出。"}</p>
     <div className="device-group-choices">{choices.map(zone=>{

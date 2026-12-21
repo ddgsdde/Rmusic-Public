@@ -53,6 +53,8 @@ class PlaybackRuntime(private val graph: AppGraph) {
     val zones = zoneState.asStateFlow()
     private val lyricUpdates = MutableSharedFlow<String>(extraBufferCapacity = 1)
     val lyricSelections = lyricUpdates.asSharedFlow()
+    private val lyricArrivals = MutableSharedFlow<String>(extraBufferCapacity = 16)
+    val lyricAvailable = lyricArrivals.asSharedFlow()
     private val artistUpdates = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val artistProfileUpdates = artistUpdates.asSharedFlow()
     private val collectionUpdates = MutableStateFlow(0L)
@@ -335,11 +337,13 @@ class PlaybackRuntime(private val graph: AppGraph) {
                 "id" to graph.preferences.endpointId,
                 "name" to graph.preferences.clientName,
                 "kind" to "android",
+                "bridge_version" to "1.0.0",
                 "platform" to "android",
                 "online" to true,
                 "capabilities" to
                     json(
                         "pcm" to true,
+                        "http_pull" to true,
                         "playback_instance" to true,
                         "media_url_api_relative" to true,
                         "continuous_pcm" to false,
@@ -471,6 +475,7 @@ class PlaybackRuntime(private val graph: AppGraph) {
                             "connection_info" -> graph.syncRoutes(next, refresh = true)
                             "route_unreachable" -> graph.reselectRoute(next)
                             "connection_ready", "resync" -> {
+                                lyricArrivals.tryEmit("")
                                 graph.syncRoutes(next)
                                 collectionUpdates.value++
                                 groupUpdates.value++
@@ -513,6 +518,10 @@ class PlaybackRuntime(private val graph: AppGraph) {
                                                 .put(PlaybackSampleElapsed, sampleTime)
                                         else z
                                     }
+                            }
+                            "lyric_available" -> {
+                                val track = event.child("data").text("track_id")
+                                if (track.isNotBlank()) lyricArrivals.tryEmit(track)
                             }
                             "lyric_selection" -> {
                                 val track = event.child("data").text("track_id")
@@ -844,6 +853,7 @@ class PlaybackRuntime(private val graph: AppGraph) {
         val core = requireNotNull(api) { "Core 未连接" }
         val zone = requireNotNull(zones.value.firstOrNull { it.text("id") == zoneId }) { "播放设备已移除" }
         val endpointId = zone.text("endpoint_id")
+        require(!endpointId.startsWith("group-")) { "请逐台调整设备音量" }
         val endpoint = endpointState.value[endpointId]
         require(endpoint?.optBoolean("online") == true) { "设备离线" }
         when (endpoint.child("output_config").text("volume_control")) {

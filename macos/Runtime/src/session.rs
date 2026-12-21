@@ -151,7 +151,7 @@ impl Session {
         else if self.events.is_none() {
             let replies=self.event_replies.clone();
             self.events=Some(self.profile.follow_selected_events(self.token.clone(),Arc::new(move|event| {
-                if matches!(event["type"].as_str(),Some("zones"|"zones_changed"|"zone_preparing"|"device_volume"|"device_telemetry"|"autoplay"|"plugins"|"playlists"|"lyric_settings"|"lyric_selection"|"library"|"resync"|"connection_ready"|"portable_command"|"portable_loudness"|"connection_interrupted")) {
+                if matches!(event["type"].as_str(),Some("zones"|"zones_changed"|"zone_preparing"|"device_volume"|"device_telemetry"|"autoplay"|"plugins"|"playlists"|"lyric_settings"|"lyric_selection"|"lyric_available"|"library"|"resync"|"connection_ready"|"portable_command"|"portable_loudness"|"connection_interrupted")) {
                     let replies=replies.clone();
                     tokio::spawn(async move { let _=replies.send(json!({"id":"core-event","result":event})).await; });
                 }

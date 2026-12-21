@@ -104,6 +104,14 @@ pub async fn event(s:&AppState,a:&Auth,mut event:Value)->ApiResult<Option<Value>
   // A guest can fetch the signed manifest with read access. Signal a change
   // without exposing admin settings or a URL through the event itself.
   "connection_info" if a.role=="external"=>Ok(a.require("read").ok().map(|_|json!({"type":kind,"data":{}}))),
+  "lyric_available"=>{
+   let Some(id)=event["data"]["track_id"].as_str() else{return Ok(None);};
+   if a.require("read").is_err(){return Ok(None);}
+   if let Some(policy)=crate::accounts::policy(s,a).await? {
+    if track(s,&policy,id).await.is_err(){return Ok(None);}
+   }
+   Ok(Some(event))
+  },
   "lyric_selection"=>{
    if event["data"]["user_id"]!=a.id{return Ok(None);}
    event["data"].as_object_mut().unwrap().remove("user_id");

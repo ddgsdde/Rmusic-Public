@@ -6,6 +6,7 @@ final class PlaybackDetails {
     var lines: [LyricLine] = []
     var document: JSONValue = .null
     var documentID = UUID()
+    @ObservationIgnored private var upgrade: Task<Void, Never>?
     @ObservationIgnored private var rendering: Task<Void, Never>?
     var lyricError: String?
     var loading = false
@@ -39,16 +40,62 @@ final class PlaybackDetails {
             guard cacheOwner == owner, store.sessionID == owner, cacheRevision == revision,
                   pendingDocuments[track.id]?.id == request else { throw CancellationError() }
             pendingDocuments.removeValue(forKey: track.id)
-            let fallback = value["preferred_source"].string.map { $0 != value["source"].text } ?? false
-            let empty = value["text"].text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && value["word_timing"].array.isEmpty
-            cachedDocuments[track.id] = (value, fallback || empty ? .now.advanced(by: .seconds(60)) : nil)
-            if cachedDocuments.count > 32, let old = cachedDocuments.keys.first(where: { $0 != track.id && $0 != trackID }) { cachedDocuments.removeValue(forKey: old) }
+            cache(value, for: track.id)
             return value
         } catch {
             if pendingDocuments[track.id]?.id == request { pendingDocuments.removeValue(forKey: track.id) }
             throw error
         }
     }
+    private func cache(_ value: JSONValue, for id: String) {
+        let fallback = value["preferred_source"].string.map { $0 != value["source"].text } ?? false
+        let empty = value["text"].text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && value["word_timing"].array.isEmpty
+        cachedDocuments[id] = (value, fallback || empty ? .now.advanced(by: .seconds(60)) : nil)
+        if cachedDocuments.count > 32, let old = cachedDocuments.keys.first(where: { $0 != id && $0 != trackID }) { cachedDocuments.removeValue(forKey: old) }
+    }
+
+    // A provider can finish after the initial response. Keep the reader, its
+    // scroll anchor and the current frame alive while parsing the replacement.
+    func lyricAvailable(_ id: String, store: MusicStore) {
+        guard id == trackID else {
+            cachedDocuments.removeValue(forKey: id)
+            pendingDocuments.removeValue(forKey: id)?.task.cancel()
+            return
+        }
+        upgrade?.cancel()
+        let owner = store.sessionID, request = requestID, initial = task
+        upgrade = Task { [weak self, weak store] in
+            do {
+                try await Task.sleep(for: .milliseconds(120))
+                await initial?.value
+                try Task.checkCancellation()
+                guard let self, let store, owner == store.sessionID, request == requestID,
+                      trackID == id, document["selection"]["source"].string == nil else { return }
+                let value = try await store.api("/library/tracks/\(id.pathComponentEncoded)/lyrics?cached_only=true")
+                try Task.checkCancellation()
+                guard value != document, value["selection"]["source"].string == nil else { return }
+                let language = UserDefaults.standard.string(forKey: "lyricLanguage") ?? ""
+                let parsed = try await Self.parse(value, language: language, trackDuration: trackDuration)
+                try Task.checkCancellation()
+                guard owner == store.sessionID, request == requestID, trackID == id,
+                      language == (UserDefaults.standard.string(forKey: "lyricLanguage") ?? ""),
+                      !parsed.isEmpty else { return }
+                func quality(_ rows: [LyricLine], _ doc: JSONValue) -> (Int, Int, Int) {
+                    let timing = rows.contains { !$0.words.isEmpty } ? 3 : rows.contains { $0.time >= 0 } ? 2 : rows.isEmpty ? 0 : 1
+                    let selected = doc["preferred_source"].string
+                    return (timing, selected != nil && selected == doc["source"].string ? 1 : 0,
+                            rows.contains { !($0.translation ?? "").isEmpty } ? 1 : 0)
+                }
+                guard quality(parsed, value) > quality(lines, document) else { return }
+                rendering?.cancel()
+                cache(value, for: id)
+                document = value
+                lines = parsed
+                lyricError = nil
+            } catch { /* A missed upgrade must never replace readable lyrics with an error. */ }
+        }
+    }
+
     func prefetch(_ zone: Zone?, store: MusicStore) {
         let next = zone.flatMap { zone -> Track? in
             guard zone.shuffle != true, zone.repeat != "one", zone.queue.indices.contains(zone.queue_index + 1) else { return nil }
@@ -63,6 +110,7 @@ final class PlaybackDetails {
         }
     }
     private func clearLyricsCache() {
+        upgrade?.cancel()
         cacheRevision = UUID()
         pendingDocuments.values.forEach { $0.task.cancel() }
         pendingDocuments = [:]
@@ -82,7 +130,7 @@ final class PlaybackDetails {
     func reset() { prefetchTask?.cancel(); nextID = nil; clearLyricsCache(); cacheOwner = nil; requestID = UUID(); task?.cancel(); rendering?.cancel(); document = .null; documentID = UUID(); trackID = nil; lines = []; lyricError = nil; outputError = nil; recovery = nil; loading = false }
     func update(_ track: Track?, store: MusicStore, reload: Bool = false, force: Bool = false) {
         guard reload || track?.id != trackID else { return }
-        task?.cancel(); rendering?.cancel(); document = .null; documentID = UUID(); trackID = track?.id; lines = []; lyricError = nil
+        upgrade?.cancel(); task?.cancel(); rendering?.cancel(); document = .null; documentID = UUID(); trackID = track?.id; lines = []; lyricError = nil
         let request = UUID()
         requestID = request
         trackDuration = track?.duration ?? 0

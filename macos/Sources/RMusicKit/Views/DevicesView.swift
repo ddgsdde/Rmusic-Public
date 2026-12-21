@@ -57,7 +57,9 @@ struct DevicesView: View {
                 }.buttonStyle(.plain).accessibilityLabel("\(isCollapsed(device) ? "展开" : "折叠") \(device["name"].text) 的音频设备")
                 VStack(alignment: .leading, spacing: 5) {
                     Text(device["name"].text).font(.system(size: 14, weight: .semibold)).lineLimit(1)
-                    Text("\(device["platform"].text) · \(isLocal(device) ? "本机" : device["online"].boolean ? "在线" : "离线") · \(device["outputs"].array.count) 路输出").font(.system(size: 10)).foregroundStyle(.secondary)
+                    let versions = Set(device["outputs"].array.map { $0["endpoint"]["bridge_version"].text }.filter { !$0.isEmpty }).sorted()
+                    let versionLabel = versions.map { " · 网桥 v" + $0 }.joined()
+                    Text("\(device["platform"].text) · \(isLocal(device) ? "本机" : device["online"].boolean ? "在线" : "离线") · \(device["outputs"].array.count) 路输出\(versionLabel)").font(.system(size: 10)).foregroundStyle(.secondary)
                 }
                 .contentShape(Rectangle())
                 .gesture(TapGesture(count: 2).exclusively(before: TapGesture()).onEnded { tap in

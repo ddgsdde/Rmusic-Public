@@ -1,4 +1,4 @@
-import {DailyPlaylist,type Picks} from "./PersonalRecommendations";
+import {DailyPlaylist,ExplorationShelf,type Picks} from "./PersonalRecommendations";
 import {useTrackContextMenu,useTrackMenu} from "./trackMenuContext";
 import {ListeningDeck} from "./studio/ListeningDeck";
 import {AlbumArtworkLink,CatalogLink,useCatalogNavigation} from "./CatalogLinks";
@@ -125,6 +125,7 @@ export function DiscoverView({api,plugins,zone,play,enqueue,goSettings,goDevices
    {!unifiedSources&&sourceButtons}
    {error&&<p className="notice" role="status">{error}</p>}
    {openDaily&&tab==="discover"&&<DailyPlaylist api={api} play={play} canPlay={!!zone} onError={onError} onOpen={openDaily}/>}
+   {openDaily&&tab==="discover"&&<ExplorationShelf api={api} play={play} canPlay={!!zone} onError={onError} onOpen={openDaily}/>}
    {!openDaily&&tab==="discover"&&(loading||items.length>0)&&<section className="studio-feature"><ListeningDeck api={api} tracks={items} reasons={result?.reasons} feedback={track=>({label:reduced.includes(track.id)?"撤销减少推荐":"少推荐这首",apply:()=>reduce(track)})} canPlay={!!zone} play={play} details={showDetails} setup={goSettings} loading={loading&&!result} coverActions={coverActions}/></section>}
    {source!=="cloud"&&(tab==="discover"||tab==="recently-added")&&!!recent?.items?.length&&<section className="record-recent">
     <header className="section-heading"><div><h2>最近入库</h2></div><button className="text-button" onClick={goAlbums}>查看全部 <ArrowRight size={16}/></button></header>

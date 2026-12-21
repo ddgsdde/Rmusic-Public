@@ -1,0 +1,15 @@
+{
+  "type": "registered",
+  "endpoint_id": "speaker-example",
+  "protocol_version": 1,
+  "buffered_android_resume": true,
+  "embedded_pcm_v1": true,
+  "rbp": {
+    "major": 1,
+    "minor": 0,
+    "transport": "pcm_pull",
+    "negotiated": true,
+    "signal_delta_v1": false,
+    "group": true
+  }
+}

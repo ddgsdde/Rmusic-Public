@@ -5,9 +5,10 @@ mod membership;
 mod clock_feedback;
 mod drift;
 mod policy;
+mod pcm;
 mod volume;
 pub(crate) mod rate_adjustment;
-pub(crate) use volume::{fields as volume_fields,patch as volume_patch,patch_all as volume_all};
+pub(crate) use volume::{fields as volume_fields,patch as volume_patch};
 pub(crate) mod recovery;
 use crate::{auth::Auth,error::{ApiError,ApiResult},models::Zone,state::AppState};
 use axum::{extract::{Path,Query,State},http::StatusCode,Json};
@@ -36,7 +37,7 @@ fn next_start_generation(after: u64) -> u64 {
     previous.max(after) + 1
 }
 #[derive(Clone)]
-struct Member {requested_rate_ppm:f64,clock:clock_feedback::Binding,original:Zone,zone:Zone,playback_id:String,uncertainty:u64,host_deadline:u64,tx:mpsc::Sender<Value>,token:Value,manual_power:Option<Value>,phase:String,rate:u32,frames:u64,gate:Value,last_seen:u64,final_report:bool}
+struct Member {delay_ns:u64,pcm:Option<crate::embedded_bridge::Format>,requested_rate_ppm:f64,clock:clock_feedback::Binding,original:Zone,zone:Zone,playback_id:String,uncertainty:u64,host_deadline:u64,tx:mpsc::Sender<Value>,token:Value,manual_power:Option<Value>,phase:String,rate:u32,frames:u64,gate:Value,last_seen:u64,final_report:bool}
 #[derive(Clone)]
 struct Job {sync_monitor:policy::Monitor,drift:drift::Controller,rate_request:Option<String>,control:Option<control::Control>,queue:Option<queue::Queue>,request:Request,controller:String,listener:String,created:u64,expires:u64,deadline:Option<u64>,phase:String,error:Option<String>,dispatched:bool,members:Vec<Member>,settle_until:Option<u64>,transfer_held:bool}
 impl Registry {
@@ -52,7 +53,7 @@ impl Job {
     fn owns_endpoint(&self,id:&str)->bool{self.reserved().any(|m|m.zone.endpoint_id==id)}
     fn active(&self)->bool {matches!(self.phase.as_str(),"preparing"|"committed"|"playing"|"pausing"|"paused"|"seeking")}
     fn value(&self)->Value {let mut value=json!({"sync_policy":self.request.sync_policy,"sync_monitor":self.sync_monitor.value,"id":self.request.request_id,"track_id":self.request.track_id,"title":self.members[0].zone.track.as_ref().map(|t|&t.title),"position":self.request.position,"phase":self.phase,"error":self.error,"created_at_core_ns":self.created,"expires_at_core_ns":self.expires,"deadline_core_ns":self.deadline,"may_have_started":self.dispatched||control::ever_started(self),"transport":self.control.as_ref().map(|c|c.value()),"buffer_recovery":{"count":self.drift.buffer_recoveries,"resume_policy":"earliest_confirmed","active":self.drift.buffer_recovering&&matches!(self.phase.as_str(),"seeking"|"preparing"|"committed"),"changes_samples":false},"playhead":{"queue_index":control::playhead(self).0,"position":control::playhead(self).1},"listened_seconds":self.queue.as_ref().map_or_else(||control::credit(self)+self.listening().1,|q|q.total_seconds()),"strict_sync":false,"statistics_scope":"group",
-        "queue":self.queue.as_ref().map(|q|json!({"length":q.logical.len(),"segment_start":q.segment})),"settled":!self.active()&&self.settle_until.is_none(),"members":self.members.iter().map(|m|json!({"zone_id":m.zone.id,"endpoint_id":m.zone.endpoint_id,"playback_id":m.playback_id,"current_playback_id":m.zone.playback_id,"queue_index":m.zone.queue_index,"phase":m.phase,"deadline_host_ns":m.host_deadline,"sample_rate":m.rate,"frames":m.frames,"position":m.zone.position,"gate":m.gate,"final_report_received":m.final_report})).collect::<Vec<_>>()});if self.request.measured_version==2{value["measured_version"]=json!(2);}rate_adjustment::decorate(self,&mut value);value}
+        "queue":self.queue.as_ref().map(|q|json!({"length":q.logical.len(),"segment_start":q.segment})),"settled":!self.active()&&self.settle_until.is_none(),"members":self.members.iter().map(|m|json!({"zone_id":m.zone.id,"endpoint_id":m.zone.endpoint_id,"playback_id":m.playback_id,"current_playback_id":m.zone.playback_id,"queue_index":m.zone.queue_index,"phase":m.phase,"scheduled_delay_ns":m.delay_ns,"deadline_host_ns":m.host_deadline,"sample_rate":m.rate,"frames":m.frames,"position":m.zone.position,"gate":m.gate,"final_report_received":m.final_report})).collect::<Vec<_>>()});if self.request.measured_version==2{value["measured_version"]=json!(2);}rate_adjustment::decorate(self,&mut value);value}
     fn listening(&self)->(Zone,f64) {
         let seconds=self.members.iter().filter(|m|m.rate>0).map(|m|m.frames as f64/m.rate as f64).fold(0.,f64::max);
         let mut zone=self.members[0].zone.clone();zone.id=format!("sync:{}",self.request.request_id);zone.name="同步播放组".into();zone.playback_id=Some(control::logical(self).to_owned());zone.status=if control::draining(self)||self.phase=="paused"{"paused"}else{"playing"}.into();zone.position=control::base(self)+seconds;(zone,seconds)
@@ -95,16 +96,30 @@ impl Job {
         if self.members.iter().all(|m|m.final_report){self.settle_until=None;}
         self.persist(s).await
     }
-    async fn prepare_commands(&self,s:&AppState)->anyhow::Result<Vec<Value>> {
+    async fn prepare_commands(&mut self,s:&AppState)->anyhow::Result<Vec<Value>> {
     let mut commands=Vec::new();
-    for member in &self.members {
+    for member in &mut self.members {
+        let endpoint=s.endpoints.read().await.get(&member.zone.endpoint_id).cloned().unwrap_or(Value::Null);
+        member.pcm=None;
+        let direct=matches!(endpoint["output_config"]["volume_control"].as_str(),Some("device"|"fixed"));
+        if rmusic_remote::bridge_protocol::pcm_endpoint(&endpoint) {
+            if !rmusic_remote::bridge_protocol::group_eligible(&endpoint) || self.queue.is_none() || self.request.measured_version!=2 {
+                anyhow::bail!("PCM 组合需要完整的时钟、连续组队列和 v2 回执支持");
+            }
+            let (mut cmd,format)=pcm::prepare(s,member,&endpoint).await.map_err(|e|anyhow::anyhow!("{}",e.2))?;
+            if direct {cmd["volume"]=json!(1.0);cmd["muted"]=json!(false);}
+            member.pcm=Some(format);
+            commands.push(cmd);
+            continue;
+        }
         let owner=s.bridge_owners.read().await.get(&member.zone.endpoint_id).cloned();
         let track=member.zone.track.as_ref().unwrap();
         let album=crate::loudness::album_measurement(s,&member.zone,track,member.zone.queue_index,&member.zone.queue).await?;
         let api=crate::render_media::path_with_album(s,&member.zone,track,owner,album)
             .await.map_err(|error|anyhow::anyhow!("{}",error.2))?;
-        let relative=s.endpoints.read().await.get(&member.zone.endpoint_id).is_some_and(|e|e["capabilities"]["media_url_api_relative"]==true);let media=if relative{api}else{format!("{}{}/{api}",s.config.public_url.as_deref().unwrap_or("http://127.0.0.1:7800"),s.config.base_path)};
+        let relative=endpoint["capabilities"]["media_url_api_relative"]==true;let media=if relative{api}else{format!("{}{}/{api}",s.config.public_url.as_deref().unwrap_or("http://127.0.0.1:7800"),s.config.base_path)};
         let mut command=json!({"group_queue":self.queue.is_some(),"type":"prepare_start","zone_id":member.zone.id,"endpoint_id":member.zone.endpoint_id,"playback_id":member.playback_id,"track":member.zone.track,"url":media,"position":member.zone.position,"volume":member.zone.volume,"muted":member.zone.muted,"dsp":member.zone.dsp,"transitions":member.zone.transitions,"start":member.token});
+        if direct {command["volume"]=json!(1.0);command["muted"]=json!(false);}
         crate::loudness::present_album(&mut command["track"],album);
         if self.request.measured_version==2{command["measured_version"]=json!(2);}if self.request.pcm_rate_adjustment{command["pcm_rate_adjustment"]=json!(true);}if self.request.automatic_rate_adjustment{command["automatic_rate_adjustment"]=json!(true);}commands.push(command);
     }
@@ -121,6 +136,8 @@ impl Job {
     async fn commit(&mut self,s:&AppState)->anyhow::Result<()> {
         if self.queue.is_some(){for m in &self.members{if !crate::sequence::group_prepared(s,&m.zone.id,&m.playback_id,&self.request.request_id).await{anyhow::bail!("组队列预载实例已失效");}}}
         if !s.session_active(self.controller.clone()).await{anyhow::bail!("控制凭证已失效");}
+        let offsets=crate::device_groups::offsets(s,&self.request.request_id).await?;
+        for m in &mut self.members {m.delay_ns=offsets.get(&m.zone.id).copied().unwrap_or_default();}
         let estimates=self.calibrations(s).await?;
         let permits=self.members.iter().map(|m|m.tx.clone().try_reserve_owned()).collect::<Result<Vec<_>,_>>().map_err(|_|anyhow::anyhow!("网桥控制队列繁忙"))?;
         self.deadline=Some(0);
@@ -129,9 +146,9 @@ impl Job {
         }
         self.listen(s,None).await?;
         save_zones(s,self.members.iter().map(|m|m.zone.clone()).collect()).await?;
-        let now=crate::clock::now_ns();let lead=500_000_000+estimates.iter().map(|e|e["network_rtt_ns"].as_u64().unwrap_or(500_000_000)).max().unwrap_or(0)*2;let deadline=now+lead;
+        let now=crate::clock::now_ns();let lead=pcm::lead_ns(&estimates,self.members.iter().any(|m|m.pcm.is_some()));let deadline=now+lead;
         if deadline>=self.expires{anyhow::bail!("整组准备已超过起播期限");}
-        let host_deadlines=estimates.iter().zip(&self.members).map(|(e,m)|{let time=host_time(e,deadline)?;if time>=m.token["expires_host_ns"].as_u64().unwrap(){anyhow::bail!("端点起播期限已过期");}Ok(time)}).collect::<anyhow::Result<Vec<_>>>()?;
+        let host_deadlines=estimates.iter().zip(&self.members).map(|(e,m)|{let time=host_time(e,deadline.saturating_add(m.delay_ns))?;if time>=m.token["expires_host_ns"].as_u64().unwrap(){anyhow::bail!("端点起播期限已过期");}Ok(time)}).collect::<anyhow::Result<Vec<_>>>()?;
         for (member,estimate) in self.members.iter_mut().zip(&estimates){member.uncertainty=estimate["network_uncertainty_ns"].as_u64().unwrap_or(250_000_000);}
         for (member,time) in self.members.iter_mut().zip(&host_deadlines){member.host_deadline=*time;}
         if let Some(queue)=&mut self.queue{queue.started.get_or_insert(deadline);}
@@ -205,11 +222,11 @@ async fn start_inner(s:AppState,a:Auth,mut request:Request,device_group:Option<S
         let manual_power=group_power(&endpoint).map_err(|e|ApiError::bad(e.to_string()))?;
         let mut token=json!({"version":1,"plan_id":request.request_id,"generation":generation,"core_clock_id":estimate["core_clock_id"],"host_clock_id":estimate["host_clock_id"],"expires_host_ns":host_time(&estimate,now+prepare_ns)?});
         if let Some(stamp)=&manual_power{token["group_power"]=stamp.clone();}
-        members.push(Member{requested_rate_ppm:0.,clock:clock_feedback::Binding::Unseen,playback_id:zone.playback_id.clone().unwrap(),uncertainty:estimate["network_uncertainty_ns"].as_u64().unwrap_or(250_000_000),host_deadline:0,original,zone,tx,token,manual_power,phase:"preparing".into(),rate:0,frames:0,gate:Value::Null,last_seen:now,final_report:false});
+        members.push(Member{delay_ns:0,pcm:None,requested_rate_ppm:0.,clock:clock_feedback::Binding::Unseen,playback_id:zone.playback_id.clone().unwrap(),uncertainty:estimate["network_uncertainty_ns"].as_u64().unwrap_or(250_000_000),host_deadline:0,original,zone,tx,token,manual_power,phase:"preparing".into(),rate:0,frames:0,gate:Value::Null,last_seen:now,final_report:false});
     }
     let permits=members.iter().map(|m|m.tx.clone().try_reserve_owned()).collect::<Result<Vec<_>,_>>().map_err(|_|ApiError::bad("网桥控制队列繁忙"))?;
     let queue=(!request.queue.is_empty()).then(||queue::Queue::new(&members,request.queue.len()));
-    let job=Job{sync_monitor:Default::default(),drift:Default::default(),rate_request:None,control:None,queue,request,controller:a.session_hash,listener:a.id,created:now,expires:now+prepare_ns,deadline:None,phase:"preparing".into(),error:None,dispatched:false,members,settle_until:None,transfer_held};
+    let mut job=Job{sync_monitor:Default::default(),drift:Default::default(),rate_request:None,control:None,queue,request,controller:a.session_hash,listener:a.id,created:now,expires:now+prepare_ns,deadline:None,phase:"preparing".into(),error:None,dispatched:false,members,settle_until:None,transfer_held};
     let commands=job.prepare_commands(&s).await?;
     job.persist(&s).await?;let value=job.value();let id=job.request.request_id.clone();registry.jobs.insert(id,job);for (permit,command) in permits.into_iter().zip(commands){permit.send(command);}Ok((StatusCode::ACCEPTED,Json(value)))
 }
@@ -280,6 +297,12 @@ pub async fn report(s:&AppState,endpoint:&str,tx:&mpsc::Sender<Value>,v:&Value)-
         if v["phase"]=="ready"&&job.phase=="preparing" {
             let rate=v["sample_rate"].as_u64().and_then(|n|u32::try_from(n).ok()).filter(|n|(8000..=768_000).contains(n));
             if rate.is_none()||v["programme_frames_played"]!=0||!valid_gate(&job.members[index],v,"ready"){return Ok(true);}
+            if let Some(format)=job.members[index].pcm {
+                if rate!=Some(format.rate_hz) || !pcm::buffer_ready(v,format.rate_hz) {
+                    job.abort(s,"PCM 网桥起播格式或预缓冲不足",false).await?;
+                    return Ok(true);
+                }
+            }
             job.members[index].phase="ready".into();job.members[index].rate=rate.unwrap();job.members[index].gate=v["gate"].clone();
             if !job.transfer_held&&job.members.iter().all(|m|m.phase=="ready"){if let Err(error)=job.commit(s).await{job.abort(s,&error.to_string(),false).await?;}}
         }else if v["phase"]=="released"&&job.dispatched&&valid_gate(&job.members[index],v,"released") {job.members[index].gate=v["gate"].clone();if job.members[index].phase!="ended"{job.members[index].phase="playing".into();}job.phase="playing".into();}
@@ -289,7 +312,7 @@ pub async fn report(s:&AppState,endpoint:&str,tx:&mpsc::Sender<Value>,v:&Value)-
     if v["type"]=="error"||v["continuity_lost"]==true{
         let epoch_base=control::base(job);let m=&mut job.members[index];if job.dispatched&&v["sample_rate"]==m.rate{if let (Some(frames),Some(position))=(v["frames"].as_u64(),v["position"].as_f64()){if frames>=m.frames&&position.is_finite()&&(position-(epoch_base+frames as f64/m.rate as f64)).abs()<=0.002{m.zone.position=position;m.frames=frames;}}}
         job.abort(s,"端点输出中断",false).await?;return Ok(true);}
-    if !job.dispatched||crate::clock::now_ns().saturating_add(job.members[index].uncertainty).saturating_add(1_000_000)<job.deadline.unwrap_or(u64::MAX){job.abort(s,"端点提前消费节目",false).await?;return Ok(true);}
+    if !job.dispatched||crate::clock::now_ns().saturating_add(job.members[index].uncertainty).saturating_add(1_000_000)<job.deadline.unwrap_or(u64::MAX).saturating_add(job.members[index].delay_ns){job.abort(s,"端点提前消费节目",false).await?;return Ok(true);}
     let epoch_base=control::base(job);let member=&mut job.members[index];let Some(frames)=v["frames"].as_u64()else{return Ok(true);};let Some(position)=v["position"].as_f64().filter(|p|p.is_finite())else{return Ok(true);};
     if v["sample_rate"]!=member.rate||frames<member.frames||(position-(epoch_base+frames as f64/member.rate as f64)).abs()>0.002{return Ok(true);}
     member.zone.position=position;member.last_seen=crate::clock::now_ns();
@@ -307,7 +330,21 @@ pub async fn tick(s:&AppState)->anyhow::Result<()> {
         if !s.session_active(job.controller.clone()).await{job.abort(s,"控制凭证已失效",false).await?;continue;}
         if control::draining(job){control::tick(job,s).await?;continue;}
         if job.queue.is_some()&&job.members.iter().all(|m|m.phase=="ended"){if let Err(error)=queue::advance(job,s).await{job.abort(s,&error.to_string(),false).await?;}continue;}
-        if let Err(error)=job.calibrations(s).await{job.abort(s,&error.to_string(),false).await?;continue;}
+        // A released PCM group runs on device clocks. Stale Wi-Fi probes
+        // cannot revoke frames already playing. A new socket or clock epoch can.
+        if job.phase=="playing" && job.request.sync_policy.is_none() && job.members.iter().any(|m|m.pcm.is_some()) {
+            let connected={
+                let bridges=s.bridges.read().await;
+                job.members.iter().all(|m|bridges.get(&m.zone.endpoint_id).is_some_and(|tx|tx.same_channel(&m.tx)))
+            };
+            let same_epoch={
+                let endpoints=s.endpoints.read().await;
+                job.members.iter().all(|m|endpoints.get(&m.zone.endpoint_id).is_some_and(|e|
+                    e["online"]==true && (e["clock_calibration"]["host_clock_id"].is_null() ||
+                    e["clock_calibration"]["host_clock_id"]==m.token["host_clock_id"])))
+            };
+            if !connected || !same_epoch {job.abort(s,"网桥连接或时钟已更换",false).await?;continue;}
+        } else if let Err(error)=job.calibrations(s).await{job.abort(s,&error.to_string(),false).await?;continue;}
         if control::tick(job,s).await?{continue;}
         drift::tick(job,s).await?;
         policy::tick(job,s).await?;

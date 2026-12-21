@@ -128,7 +128,7 @@ async fn run(
     };
     #[cfg(not(target_os="macos"))] let group_supported=cfg!(any(windows,target_os="linux"));
     #[cfg(target_os="macos")] let group_supported=output::external::scheduled_available();
-    let mut registration=json!({"type":"register","protocol_version":1,"endpoint":{
+    let mut registration=json!({"type":"register","protocol_version":1,"endpoint":{"bridge_version":env!("CARGO_PKG_VERSION"),
         "id":endpoint_id,"name":name,"kind":output.backend(),"online":true,"verified":false,"output_config":output,
         "capabilities":{"http_pull":true,"visualization_v1":true,"playback_instance":true,"continuous_pcm":true,"core_pcm_dsp_v1":rmusic_bridge::connection::standalone_bridge(),"continuous_queue_refresh":host.is_none(),"measured_listens_v2":true,"measured_listens_recovery_v2":recovery_enabled,"continuous_recovery":recovery_enabled,"recovery_controls":recovery_enabled,"media_url_api_relative":true,"pcm_frame_v1":false,"exclusive":output.exclusive,
             "conversion_locations":rmusic_bridge::sequence::Config::conversion_locations(),"device_selection":true,"dsp":true,"host_clock_v1":true,"device_clock_v1":true,"programme_clock_v1":group_supported,"scheduled_start_v1":group_supported,"scheduled_queue_v1":group_supported,"group_output_v2":group_supported,"strict_sync":false,"gapless":false,"platform":std::env::consts::OS,
@@ -146,6 +146,9 @@ async fn run(
         if !host.handles_ordinary(){caps["continuous_recovery"]=json!(true);caps["recovery_controls"]=json!(true);}
         host.report(&json!({"type":"endpoint","endpoint":registration["endpoint"]}));
     }
+    registration["rbp"]=json!(rmusic_remote::bridge_protocol::Offer::native());
+    let mut registered = false;
+    let mut signal_encoder = rmusic_remote::bridge_protocol::SignalEncoder::default();
     let mut last_device_volume=Value::Null;
     if let Some(callback)=options.device_volume.as_ref(){if let Ok(state)=callback(None){registration["endpoint"]["device_volume"]=state.clone();last_device_volume=state;}}
     let mut volume_polled=std::time::Instant::now();
@@ -219,7 +222,12 @@ async fn run(
                             }else{None}
                         }else{None};
                         report["endpoint_id"] = json!(endpoint_id);
-                        if let Some(callback)=&options.report{callback(&report);}if let Some(host)=host{host.report(&report);}socket.send(Message::Text(report.to_string().into())).await?;
+                        if let Some(callback)=&options.report{callback(&report);}
+                        if let Some(host)=host{host.report(&report);}
+                        if !scheduled {
+                            signal_encoder.compact(&mut report, std::time::Instant::now());
+                        }
+                        socket.send(Message::Text(report.to_string().into())).await?;
                         if recover {
                             if let Some(delay)=automatic {
                                 playback.finish_source_failure(&report).await;
@@ -249,6 +257,7 @@ async fn run(
                         Ok(value) => value,
                         Err(error) => { socket.send(Message::Text(json!({"type":"error","error":format!("invalid control JSON: {error}")}).to_string().into())).await?; continue },
                     };
+                    if !registered && value["type"] != "registered" { bail!("RBP registration required"); }
                     if value["type"]=="clock_probe" {
                         if let Some(mut reply)=received.zip(output::clock::host_ns()).and_then(|(a,b)|rmusic_bridge::clock::reply(&value,endpoint_id,&host_clock_id,a,b)) {
                             #[cfg(any(windows,target_os="linux"))] if let Some(stamp)=output::power::group_stamp()?{reply["group_power"]=json!(stamp);}
@@ -276,7 +285,12 @@ async fn run(
                         continue;
                     }
                     if kind=="remove_endpoint" {playback.shutdown().await;if let Some(host)=host{host.released();host.removed().await?;}return Ok(());}
-                    if kind=="registered" {if let Some(callback)=&options.report{callback(command);}}
+                    if kind=="register_error" { bail!("Core rejected bridge registration"); }
+                    if kind=="registered" {
+                        signal_encoder.registered(command,endpoint_id).map_err(anyhow::Error::msg)?;
+                        registered = true;
+                        if let Some(callback)=&options.report{callback(command);}
+                    }
                     if let Some(host)=host {
                         if kind=="registered"&&command["endpoint_id"]==endpoint_id {host.report(command);if !host.handles_ordinary(){continue;}}
                         if !host.handles_ordinary()&&!matches!(kind,"prepare_start"|"commit_start"|"cancel_start"|"group_volume"|"group_rate") {

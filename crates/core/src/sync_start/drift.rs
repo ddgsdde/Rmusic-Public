@@ -4,7 +4,7 @@ const REFRESH_NS:u64=500_000_000;
 const LEASE_NS:u64=1_500_000_000;
 const MAX_UNCERTAINTY:u64=25_000_000;
 #[derive(Clone)]
-pub(super) struct Controller {state:&'static str,reason:Option<&'static str>,last_send:u64,samples:Vec<u64>,good:u8,bad:u8,realignments:u32,last_realign:u64,pub(super) buffer_recoveries:u32,pub(super) last_buffer_recovery:u64,pub(super) buffer_recovering:bool}
+pub(super) struct Controller {state:&'static str,reason:Option<&'static str>,last_send:u64,samples:Vec<u64>,good:u8,bad:u8,pub(super) realignments:u32,pub(super) last_realign:u64,pub(super) buffer_recoveries:u32,pub(super) last_buffer_recovery:u64,pub(super) buffer_recovering:bool}
 impl Default for Controller {fn default()->Self{Self{state:"warming",reason:None,last_send:0,samples:Vec::new(),good:0,bad:0,realignments:0,last_realign:0,buffer_recoveries:0,last_buffer_recovery:0,buffer_recovering:false}}}
 impl Controller {
     pub(super) fn value(&self)->Value {json!({"state":self.state,"reason":self.reason,"lease_ms":LEASE_NS/1_000_000,"max_ppm":500,"max_slew_ppm_per_second":20,"driver_accuracy_verified":false,"known_uncertainty_limit_ns":MAX_UNCERTAINTY,"realignments":self.realignments})}

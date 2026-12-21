@@ -1,5 +1,11 @@
 # 便携播放器接入 Core（embedded_pcm_v1）
 
+## RBP 1.0 接入选择
+
+先读[统一网桥协议](../protocol/README.md)。推荐从下方 `pcm_pull` 单音区示例起步，保留 `embedded_pcm_v1` 及实际可用的格式组合。每次注册必填顶层 `rbp` 和 `endpoint.bridge_version`。本次网桥软件版本为 `1.0.0`。必须校验返回的端点 ID、协议版本、`registered.rbp.negotiated=true`、`transport=pcm_pull` 和顶层 `embedded_pcm_v1=true`。缺失确认时停止并提示升级，重连后重新协商。
+
+需要和电脑网桥组合时，保留 PCM 格式表与 pcm_pull，按 [PCM 组合同步开发指南](../protocol/pcm-groups.md) 实现 pcm_group_v1。旧的单音区固件可继续播放。声明能力后须校验返回的 group=true，不能因组资格生效拒绝注册。
+
 适用 ESP32-P4 + ESP32-C5 等局域网单音区播放器。设备与 Core 在同一网络时，Core 维护队列、解码并执行音区 DSP。手机外出直连、网络切换及设备固件独立实现。Core 不参与手机与播放器的本地链路。
 
 ## 注册
@@ -10,10 +16,12 @@
 ```json
 {
   "type": "register",
+  "rbp": {"major":1,"minor":0,"transport":"pcm_pull","signal_delta_v1":false},
   "protocol_version": 1,
   "endpoint": {
     "id": "lan-bridge:…",
     "name": "便携播放器",
+    "bridge_version": "1.0.0",
     "kind": "embedded",
     "capabilities": {
       "embedded_pcm_v1": {
@@ -28,7 +36,7 @@
 }
 ```
 
-收到 `registered` 且 `embedded_pcm_v1: true` 后启用。格式声明无效时收到 `register_error`，可以修正后重新注册。省略能力时继续走原有网桥协议。只声明硬件已验证的组合，支持 8,000 至 768,000 Hz、16/24/32 位、1/2 声道，最多 128 组。也可用 `{"rates_hz":[44100,48000],"formats":["s16le","s24le"],"channels":[2]}` 表示全部交叉组合，两种写法选一种。
+收到 `registered` 且 `embedded_pcm_v1: true` 后启用。格式声明无效时收到 `register_error`，可以修正后重新注册。禁止删除能力字段后降级重试。只声明硬件已验证的组合，支持 8,000 至 768,000 Hz、16/24/32 位、1/2 声道，最多 128 组。也可用 `{"rates_hz":[44100,48000],"formats":["s16le","s24le"],"channels":[2]}` 表示全部交叉组合，两种写法选一种。
 
 Core 按设备实际上报的整组格式选择输出。曲目字段缺失时先查已校验的音频头。能保持原采样率和精度时优先保留，允许扩位和单声道转双声道。启用 DSP 并指定采样率时，优先匹配该目标。无法匹配时，Core 在允许的组合中依次按采样率、位深、声道数取最高档并转成 PCM。旧固件可继续发送 `allow_conversion`，该字段不再限制 Core 转换。设备只接收 PCM，不接收原生 DSD 或 DoP。
 

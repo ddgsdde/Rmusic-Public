@@ -91,7 +91,7 @@ async fn transient_bridge_fault_resumes_without_play_and_respects_pause() {
         let mut handshake=format!("ws://{addr}/api/v1/bridge/events").into_client_request().unwrap();
         handshake.headers_mut().insert("Authorization",format!("Bearer {}",f.token).parse().unwrap());
         let (mut socket,_)=tokio_tungstenite::connect_async(handshake).await.unwrap();
-        socket.send(Message::Text(json!({"type":"register","endpoint":{"id":"resume-test","kind":"alsa","capabilities":{"continuous_pcm":true,"continuous_recovery":true,"recovery_controls":true,"playback_instance":true,"media_url_api_relative":true}}}).to_string().into())).await.unwrap();
+        socket.send(Message::Text(json!({"type":"register","protocol_version":1,"rbp":{"major":1,"minor":0,"transport":"media_pull"},"endpoint":{"bridge_version":"1.0.0","id":"resume-test","kind":"alsa","capabilities":{"http_pull":true,"continuous_pcm":true,"continuous_recovery":true,"recovery_controls":true,"playback_instance":true,"media_url_api_relative":true}}}).to_string().into())).await.unwrap();
         tokio::time::timeout(std::time::Duration::from_secs(2),async {
             while let Some(Ok(message))=socket.next().await {
                 if message.to_text().is_ok_and(|text|text.contains("\"registered\"")) {return;}
@@ -1130,7 +1130,7 @@ async fn real_socket_takeover_rejects_old_reports_and_disconnect_preserves_resum
             .headers_mut()
             .insert("Authorization", format!("Bearer {token}").parse().unwrap());
         let (mut ws, _) = tokio_tungstenite::connect_async(request).await.unwrap();
-        ws.send(Message::Text(json!({"type":"register","endpoint":{"id":"recovery-alsa","kind":"alsa","capabilities":{"continuous_pcm":true,"continuous_recovery":true,"recovery_controls":true,"playback_instance":true,"media_url_api_relative":true}}}).to_string().into())).await.unwrap();
+        ws.send(Message::Text(json!({"type":"register","protocol_version":1,"rbp":{"major":1,"minor":0,"transport":"media_pull"},"endpoint":{"bridge_version":"1.0.0","id":"recovery-alsa","kind":"alsa","capabilities":{"http_pull":true,"continuous_pcm":true,"continuous_recovery":true,"recovery_controls":true,"playback_instance":true,"media_url_api_relative":true}}}).to_string().into())).await.unwrap();
         barrier(&mut ws, b"registered").await;
         ws
     }

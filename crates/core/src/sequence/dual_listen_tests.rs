@@ -100,7 +100,7 @@ async fn native_output_v2_socket_progress_and_eof_use_the_same_coverage_as_http_
     let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();let address=listener.local_addr().unwrap();let app=f.app.clone();let server=tokio::spawn(async move{axum::serve(listener,app).await.unwrap();});
     let mut request=format!("ws://{address}/api/v1/bridge/events").into_client_request().unwrap();request.headers_mut().insert("Authorization",format!("Bearer {}",f.token).parse().unwrap());
     let(mut ws,_)=tokio_tungstenite::connect_async(request).await.unwrap();let z=zone(&f).await;
-    ws.send(Message::Text(json!({"type":"register","endpoint":{"id":z["endpoint_id"],"kind":"alsa","capabilities":{"continuous_pcm":true,"playback_instance":true,"measured_listens_v2":true}}}).to_string().into())).await.unwrap();barrier(&mut ws).await;
+    ws.send(Message::Text(json!({"type":"register","protocol_version":1,"rbp":{"major":1,"minor":0,"transport":"media_pull"},"endpoint":{"bridge_version":"1.0.0","id":z["endpoint_id"],"kind":"alsa","capabilities":{"http_pull":true,"continuous_pcm":true,"playback_instance":true,"measured_listens_v2":true}}}).to_string().into())).await.unwrap();barrier(&mut ws).await;
     let p=prepare_v2(&f).await;online_elapsed(&f).await;
     let mut report=online_report(&z,10.);report["type"]=json!("state");report["status"]=json!("playing");report["zone_id"]=z["id"].clone();report["core_playback_id"]=report["playback_id"].clone();report.as_object_mut().unwrap().remove("playback_id");
     ws.send(Message::Text(report.to_string().into())).await.unwrap();barrier(&mut ws).await;

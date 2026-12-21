@@ -1,0 +1,4 @@
+[
+  {"type":"state","status":"playing","zone_id":"z","endpoint_id":"media-example","core_playback_id":"p","track_id":"t","sample_rate":48000,"frames":48000,"position":1.0,"signal_revision":1,"signal_path":{"output_rate_hz":48000,"output_bits":24}},
+  {"type":"state","status":"playing","zone_id":"z","endpoint_id":"media-example","core_playback_id":"p","track_id":"t","sample_rate":48000,"frames":60000,"position":1.25,"signal_revision":1}
+]

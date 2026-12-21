@@ -163,7 +163,7 @@ pub async fn rename(State(s):State<AppState>,a:Auth,Path(id):Path<String>,Json(v
     let name=name.to_owned();let changed=s.db.run(move|c|Ok(c.execute("UPDATE devices SET custom_name=?2 WHERE id=?1",params![id,name])?)).await?;
     if changed==0{return Err(ApiError::missing());}s.emit("devices",json!({}));Ok(Json(json!({"saved":true})))
 }
-async fn hardware_request(s:&AppState,id:&str,mut command:Value)->ApiResult<Value>{
+pub(crate) async fn hardware_request(s:&AppState,id:&str,mut command:Value)->ApiResult<Value>{
     let tx=s.bridges.read().await.get(id).cloned().ok_or_else(||ApiError::bad("设备离线，无法读写音量"))?;
     let request=uuid::Uuid::new_v4().to_string();let mut receiver=s.events.subscribe();
     command["type"]=json!("device_volume");command["request_id"]=json!(request);

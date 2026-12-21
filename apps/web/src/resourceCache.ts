@@ -9,6 +9,10 @@ export function useResourceRefresh(interval=30000){
  useEffect(()=>{const update=()=>{if(!document.hidden)setRevision(v=>v+1);};const timer=setInterval(update,interval);window.addEventListener("focus",update);window.addEventListener("online",update);document.addEventListener("visibilitychange",update);return()=>{clearInterval(timer);window.removeEventListener("focus",update);window.removeEventListener("online",update);document.removeEventListener("visibilitychange",update);};},[interval]);return revision;
 }
 export function cachedResource<T>(api:RMusicClient,key:string):T|undefined{return entries(api).get(key)?.value as T|undefined;}
+export function replaceResource<T>(api:RMusicClient,key:string,previous:T|undefined,value:T,ttl:number){
+ const map=entries(api), entry=map.get(key);
+ if(!entry?.pending&&entry?.value===previous)map.set(key,{value,expires:Date.now()+ttl});
+}
 export function forgetResource(api:RMusicClient,key:string){entries(api).delete(key);}
 export function invalidateResources(api:RMusicClient){resources.delete(api);}
 export async function loadResource<T>(api:RMusicClient,key:string,load:()=>Promise<T>,ttl:number|((value:T)=>number),force=false):Promise<T>{

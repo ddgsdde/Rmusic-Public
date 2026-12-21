@@ -28,6 +28,9 @@ struct ListeningHomeView: View {
                     DesktopHomeHero(store: store, daily: daily, width: geometry.size.width, open: openDaily,
                                     resume: { resume() }, edit: { customizing.toggle() }, editing: customizing)
                     if customizing { layoutControls }
+                    else if layout.hidden.contains("daily") {
+                        DailyPlaylistSection(store: store, coverSize: coverSize(geometry.size.width), open: openDaily, exploration: true)
+                    }
                     ForEach(layout.order.filter { !layout.hidden.contains($0) }, id: \.self) { section in
                         homeModule(section, width: geometry.size.width)
                     }
@@ -92,6 +95,9 @@ struct ListeningHomeView: View {
                 Button("今日 \(Int(stats.value["summary"]["listened_seconds"].number / 60)) 分钟", systemImage: "headphones") { navigate("stats") }.buttonStyle(.plain)
             }.font(.subheadline).foregroundStyle(.secondary)
         case "daily": DailyPlaylistSection(store: store, coverSize: coverSize(width), open: openDaily, shared: daily)
+            if !customizing {
+                DailyPlaylistSection(store: store, coverSize: coverSize(width), open: openDaily, exploration: true)
+            }
         case "recent_tracks":
             if !recent.isEmpty {
                 Text("最近播放").font(.system(size: 21, weight: .bold))

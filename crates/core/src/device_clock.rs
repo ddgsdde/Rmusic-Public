@@ -19,7 +19,15 @@ impl DeviceFilter {
         let convert=|time:u64|u64::try_from(time as i128-offset as i128).ok();
         let Some(read_before)=convert(s.host_read_before_ns) else{return Value::Null;};let Some(read_after)=convert(s.host_read_after_ns) else{return Value::Null;};
         if now.saturating_sub(read_after)>FRESH||read_after>now.saturating_add(host["network_uncertainty_ns"].as_u64().unwrap_or(0)).saturating_add(1_000_000){return Value::Null;}
-        let known=matches!(s.timestamp_domain,Domain::Qpc) && report["host_clock_basis"]=="qpc"||matches!(s.timestamp_domain,Domain::Monotonic)&&report["host_clock_basis"]=="monotonic";
+        let known=match (s.source,s.timestamp_domain) {
+            (Source::CoreAudioFrames,Domain::MachAbsolute)=>report["host_clock_basis"]=="mach_absolute",
+            (Source::CoreAudioFrames,_)=>false,
+            (Source::I2sFrames,Domain::Monotonic)=>report["host_clock_basis"]=="monotonic",
+            (Source::I2sFrames,_)=>false,
+            (_,Domain::Qpc)=>report["host_clock_basis"]=="qpc",
+            (_,Domain::Monotonic)=>report["host_clock_basis"]=="monotonic",
+            _=>false,
+        };
         let mapped=known&&s.device_time_ns>0&&s.running&&s.device_time_ns<=s.host_read_after_ns.saturating_add(100)&&s.host_read_after_ns.saturating_sub(s.device_time_ns)<=FRESH;
         let time=if mapped{s.device_time_ns}else{s.host_read_before_ns+(s.host_read_after_ns-s.host_read_before_ns)/2};
         let Some(core_time)=convert(time) else{return Value::Null;};
@@ -62,7 +70,7 @@ fn programme(report:&Value,s:&Sample,core_time:Option<u64>)->Value {
     let Some(playback)=value["core_playback_id"].as_str().filter(|id|uuid::Uuid::parse_str(id).is_ok())else{return Value::Null;};
     let Some(track)=value["track_id"].as_str().filter(|id|!id.is_empty()&&id.len()<=200)else{return Value::Null;};
     let Some(position)=value["position"].as_f64().filter(|position|position.is_finite()&&*position>=0.&&*position<=86400.)else{return Value::Null;};
-    if !s.running||!matches!(s.source,Source::WasapiTicks|Source::AlsaFrames|Source::AsioFrames|Source::AndroidFrames)||(8000..=768000).contains(&p.sample_rate)==false
+    if !s.running||!matches!(s.source,Source::WasapiTicks|Source::AlsaFrames|Source::AsioFrames|Source::AndroidFrames|Source::CoreAudioFrames|Source::I2sFrames)||(8000..=768000).contains(&p.sample_rate)==false
         ||value["device_epoch"]!=s.epoch||value["device_counter"]!=s.counter||value["output_frame"]!=p.frames||value["sample_rate"]!=p.sample_rate{return Value::Null;}
     let mut paired=json!({"version":value["version"],"zone_id":zone,"core_playback_id":playback,"track_id":track,"position":position,"output_frame":p.frames,"sample_rate":p.sample_rate,
         "device_epoch":s.epoch,"device_counter":s.counter,"core_sample_ns":core_time,"driver_accuracy_verified":false});
@@ -88,6 +96,25 @@ mod tests {
     fn host()->Value{json!({"core_clock_id":"core","host_clock_id":"host","host_minus_core_ns":BASE,"valid_until_core_ns":20_000_000_000u64,"network_uncertainty_ns":1000})}
     fn report(time:u64,counter:u64,epoch:u64)->Value {
         json!({"host_clock_id":"host","host_clock_basis":"qpc","monotonic_ns":BASE+time+1000,"device_clock":{"version":1,"epoch":epoch,"source":"wasapi_ticks","timestamp_domain":"qpc","counter":counter,"nominal_frequency_hz":48000,"device_time_ns":BASE+time,"host_read_before_ns":BASE+time-50,"host_read_after_ns":BASE+time+50,"running":true}})
+    }
+    #[test]
+    fn mixed_pcm_coreaudio_and_i2s_programme_clocks_share_core_time() {
+        for (src,domain) in [("core_audio_frames","mach_absolute"),("i2s_frames","monotonic")] {
+            let mut r=report(1_000_000_000,48000,1);
+            r["host_clock_basis"]=json!(domain);
+            r["device_clock"]["source"]=json!(src);
+            r["device_clock"]["timestamp_domain"]=json!(domain);
+            r["device_clock"]["programme"]=json!({"frames":24000,"sample_rate":48000});
+            r["zone_id"]=json!("test");
+            r["programme_clock"]=json!({"version":1,"core_playback_id":uuid::Uuid::new_v4().to_string(),
+                "track_id":"test","device_epoch":1,"device_counter":48000,"position":0.5,
+                "output_frame":24000,"source_frames":24000,"sample_rate":48000});
+            let mut f=DeviceFilter::default();
+            let v=f.observe(&r,&host(),1_000_001_000);
+            assert_eq!(v["programme_clock"]["core_sample_ns"],1_000_000_000);
+            r["host_clock_basis"]=json!("relative");
+            assert_eq!(f.observe(&r,&host(),1_000_001_000)["device_clock_mapped"],false);
+        }
     }
     #[test]
     fn device_mapping_and_rate_observation_preserve_large_integer_counter_differences() {

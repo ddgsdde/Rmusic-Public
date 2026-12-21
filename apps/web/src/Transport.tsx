@@ -1,3 +1,4 @@
+import {GroupOutputButton} from "./GroupOutputControls";
 import {MiniLyricTitle,type MiniLyricsOptions} from "./PlayerLyrics";
 import {PlaybackButton} from "./PlaybackButton";
 import {MuteButton,outputMute,VolumeControl} from "./VolumeControl";
@@ -43,7 +44,7 @@ export function Transport({
   showPlayer,
   showQueue,
   busy,
-  showZones,showTransfer,showSignal,resolution,showDetails,grade,
+  showZones,showTransfer,showSignal,resolution,showDetails,grade,onError,
 }: {
   api: RMusicClient;
   inert?:boolean;
@@ -156,10 +157,10 @@ export function Transport({
             bufferedEnd={bufferedEnd} disabled={!track || busy} seek={seek}/>
         </div>
       </div>
-      {mobile?<div className="mini-device-actions"><MuteButton muted={mute.muted} disabled={mute.disabled} mute={toggleMute}/>{showTransfer&&zoneHasTransferablePlayback(zone)&&<IconButton className="icon-button mini-transfer" label="播放流转" onClick={showTransfer}><ArrowRightLeft size={17}/></IconButton>}<IconButton label="播放队列" className="icon-button mini-queue" onClick={showQueue}><ListMusic size={19}/></IconButton></div>:<div className="transport-output">
+      {mobile?<div className="mini-device-actions">{zone?.endpoint_id.startsWith("group-")?<GroupOutputButton api={api} id={zone.id} onError={onError}/>:<MuteButton muted={mute.muted} disabled={mute.disabled} mute={toggleMute}/>}{showTransfer&&zoneHasTransferablePlayback(zone)&&<IconButton className="icon-button mini-transfer" label="播放流转" onClick={showTransfer}><ArrowRightLeft size={17}/></IconButton>}<IconButton label="播放队列" className="icon-button mini-queue" onClick={showQueue}><ListMusic size={19}/></IconButton></div>:<div className="transport-output">
         <button className="transport-zone" aria-label="选择播放设备与编排分组" title={outputLabel||zone?.name||"选择播放设备"} onClick={showZones}><Speaker size={16}/><span>{outputLabel||zone?.name||"选择播放设备"}</span><ChevronDown size={14}/></button>
         <div className="volume-row">
-          <VolumeControl scope={zone?.endpoint_id||""} value={endpoint?.output_config?.volume_control==="device"?(endpoint.device_volume?.value??1):endpoint?.output_config?.volume_control==="fixed"?1:zone?.volume??1} muted={mute.muted} disabled={!zone||endpoint?.output_config?.volume_control==="fixed"} muteDisabled={mute.disabled} label={mute.hardware?"硬件设备音量":"音量"} change={value=>patchZone({volume:value})} mute={toggleMute}/>
+          {zone?.endpoint_id.startsWith("group-")?<GroupOutputButton api={api} id={zone.id} onError={onError}/>:<VolumeControl scope={zone?.endpoint_id||""} value={endpoint?.output_config?.volume_control==="device"?(endpoint.device_volume?.value??1):endpoint?.output_config?.volume_control==="fixed"?1:zone?.volume??1} muted={mute.muted} disabled={!zone||endpoint?.output_config?.volume_control==="fixed"} muteDisabled={mute.disabled} label={mute.hardware?"硬件设备音量":"音量"} change={value=>patchZone({volume:value})} mute={toggleMute}/>}
           <button className="output-button" aria-label="音频链路" onClick={showSignal}>
             <SignalLight level={grade.level}/>
             <span>{grade.label}</span>

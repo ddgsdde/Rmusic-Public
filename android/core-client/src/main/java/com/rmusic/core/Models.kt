@@ -166,6 +166,24 @@ data class LyricLine(
 )
 
 object Lyrics {
+    fun isUpgrade(current: JSONObject, next: JSONObject, duration: Long): Boolean {
+        if (current.child("selection").text("source").isNotBlank() ||
+            next.child("selection").text("source").isNotBlank()) return false
+        fun quality(value: JSONObject): Int {
+            val rows = document(value, duration)
+            if (rows.isEmpty()) return 0
+            val timing = when {
+                rows.any { it.words.isNotEmpty() } -> 3
+                rows.any { it.millis >= 0 } -> 2
+                else -> 1
+            }
+            val preferred = value.text("preferred_source")
+            val match = preferred.isNotBlank() && preferred == value.text("source")
+            return timing * 4 + (if (match) 2 else 0) + (if (rows.any { it.translation.isNotBlank() }) 1 else 0)
+        }
+        return quality(next) > quality(current)
+    }
+
     private val stamp = Regex("\\[(\\d{1,3}):(\\d{2})(?:[.:](\\d{1,3}))?]")
     private val wordStamp = Regex("<(\\d{1,3}):(\\d{2})(?:[.:](\\d{1,3}))?>")
 

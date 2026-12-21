@@ -476,6 +476,12 @@ fn schemas() -> Value {
         json!({"id":string(),"name":string(),"kind":{"type":"string","examples":["browser","wasapi","airplay"]},"online":boolean(),"verified":boolean(),"capabilities":{"type":"object","properties":{"range":boolean(),"dsp":{"anyOf":[boolean(),string()]},"strict_sync":boolean(),"gapless":boolean(),"continuous_pcm":boolean(),"playback_instance":boolean()},"additionalProperties":true},"last_seen_ms":milliseconds,"clock":{"type":"object","additionalProperties":true}}),
         &["id", "name", "kind", "online", "verified", "capabilities"],
     );
+    s["Endpoint"]["properties"]["bridge_version"] = json!({"type":"string","example":"1.0.0","description":"Bridge software version reported on registration, independent of RBP."});
+    s["Endpoint"]["properties"]["bridge_protocol"] = object(json!({
+        "major":{"type":"integer","const":1},"minor":{"type":"integer","const":0},
+        "negotiated":boolean(),"transport":{"type":"string","enum":["media_pull","pcm_pull"]},
+        "group":boolean(),"signal_delta_v1":boolean()
+    }), &["major","minor","negotiated","transport","group","signal_delta_v1"]);
     let pcm_rate = json!({"type":"integer","minimum":8000,"maximum":768000});
     let pcm_channels = json!({"type":"integer","enum":[1,2]});
     let profile = object(json!({"rate_hz":pcm_rate,"bits":{"type":"integer","enum":[16,24,32]},"channels":pcm_channels}),&["rate_hz","bits","channels"]);
@@ -502,8 +508,8 @@ fn schemas() -> Value {
     s["Endpoint"]["properties"]["group_power"]=nullable(reference("GroupPowerStamp"));
     s["Endpoint"]["properties"]["group_power_clock_id"]=nullable(string());
     s["Endpoint"]["properties"]["capabilities"]["properties"]["group_power_v1"]=boolean();
-    let source=json!({"type":"string","enum":["wasapi_ticks","alsa_frames","alsa_native_words","asio_frames","asio_dsd_bits","android_frames"]});
-    let domain=json!({"type":"string","enum":["qpc","monotonic","driver_opaque"]});
+    let source=json!({"type":"string","enum":["wasapi_ticks","alsa_frames","alsa_native_words","asio_frames","asio_dsd_bits","android_frames","core_audio_frames","i2s_frames"]});
+    let domain=json!({"type":"string","enum":["qpc","monotonic","driver_opaque","mach_absolute"]});
     let ns=json!({"type":"integer","minimum":0});
     let frequency=json!({"type":"integer","minimum":1});
     s["DeviceClockSample"]=object(json!({"version":{"type":"integer","const":1},"epoch":frequency,"source":source,"timestamp_domain":domain,"counter":ns,"nominal_frequency_hz":frequency,"device_time_ns":ns,"host_read_before_ns":ns,"host_read_after_ns":ns,"running":boolean()}),&["version","epoch","source","timestamp_domain","counter","nominal_frequency_hz","device_time_ns","host_read_before_ns","host_read_after_ns","running"]);
@@ -1677,6 +1683,7 @@ fn build_document() -> Value {
         ("/providers/{id}/playlists/{playlist_id}/tracks", "get", "read", None, "ProviderPlaylistTracks"),
         ("/recommendations", "get", "read", None, "RecommendationSelection"),
         ("/recommendations/daily", "get", "read", None, "PersonalPicks"),
+        ("/recommendations/explore", "get", "read", None, "PersonalPicks"),
         ("/recommendations/similar", "post", "read", Some(("SimilarTrackRequest",true)), "PersonalPicks"),
         ("/recommendations/discover", "get", "read", None, "RecommendationSelection"),
         ("/recommendations/radio", "post", "read", Some(("Object",true)), "Object"),

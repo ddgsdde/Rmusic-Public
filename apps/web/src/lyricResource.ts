@@ -1,6 +1,7 @@
 import {useCallback,useContext,useEffect,useState,useSyncExternalStore} from "react";
 import type {LyricDocument,RMusicClient} from "@r-music/sdk";
-import {cachedResource,forgetResource,loadResource} from "./resourceCache";
+import {cachedResource,forgetResource,loadResource,replaceResource} from "./resourceCache";
+import {timedLyrics} from "./lyrics";
 import {ExternalAccountContext} from "./AccountAccess";
 
 export const originalLyricSource="@original";
@@ -61,6 +62,24 @@ export function useLyricSource(api:RMusicClient,id:string) {
  return [saved.api===api&&saved.id===id?saved.source:savedChoice(api,id),change] as const;
 }
 export function cachedLyrics(api:RMusicClient,id:string,source=""){return cachedResource<LyricDocument>(api,key(api,id,source));}
+const availableEvent="rmusic-lyric-available";
+export function notifyLyricAvailable(api:RMusicClient,id?:string){
+ const event=new CustomEvent(availableEvent,{detail:{api,id},cancelable:true});
+ // Unmounted (including prefetched) tracks should re-read Core when opened.
+ if(window.dispatchEvent(event)&&id)forgetResource(api,key(api,id,""));
+}
+function lifetime(document:LyricDocument,source=""){
+ const fallback=document.fallback_reason||(document.preferred_source&&document.source!==document.preferred_source);
+ return source||fallback||(!document.text.trim()&&!document.word_timing?.length)?60000:3600000;
+}
+function quality(document?:LyricDocument){
+ if(!document)return 0;
+ const lines=timedLyrics(document);
+ if(!lines.length)return 0;
+ const timing=lines.some(l=>l.words?.length)?3:lines.some(l=>l.time>=0)?2:1;
+ return timing*4+(document.preferred_source&&document.source===document.preferred_source?2:0)
+  +(document.translation?.trim()||document.translations?.length?1:0);
+}
 export function loadLyrics(api:RMusicClient,id:string,force=false,source=""){
  const resourceKey=key(api,id,source);
  if(force)forgetResource(api,resourceKey);
@@ -68,10 +87,7 @@ export function loadLyrics(api:RMusicClient,id:string,force=false,source=""){
   const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),20000);
   try{return await api.trackLyrics(id,source,controller.signal,force);}
   finally{clearTimeout(timeout);}
- },document=>{
-  const fallback=document.fallback_reason||(document.preferred_source&&document.source!==document.preferred_source);
-  return source||fallback||(!document.text.trim()&&!document.word_timing?.length)?60000:3600000;
- },force);
+ },document=>lifetime(document,source),force);
 }
 
 
@@ -105,12 +121,47 @@ export function useLyricDocument(api:RMusicClient,id:string,source:string){
   setLoaded(snapshot);
   const request=reload?.api===api&&reload.key===resourceKey
    ?reload.request:loadLyrics(api,id,false,source);
-  void request.then(document=>{
+  const owner=api.token;
+  let visible=saved;
+  const ready=request.then(document=>{
+   visible=document;
    if(active)setLoaded({...snapshot,document,loading:false});
   }).catch(()=>{
-   if(active)setLoaded({...snapshot,loading:false,failed:true});
+   if(active)setLoaded({...snapshot,loading:false,failed:!saved});
   });
-  return()=>{active=false;};
+  let timer:number|undefined,revision=0;
+  const upgrade=async(version:number)=>{
+   await ready;
+   const current=()=>active&&revision===version&&api.token===owner&&resourceKey===key(api,id,source);
+   if(!current()||visible?.selection?.source)return;
+   try{
+    const next=await loadResource(api,"upgrade:"+resourceKey,()=>api.trackLyrics(id,"",AbortSignal.timeout(5000),false,true),0);
+    if(!current()||next.selection?.source||quality(next)<=quality(visible))return;
+    replaceResource(api,resourceKey,visible,next,lifetime(next));
+    visible=next;
+    setLoaded({...snapshot,document:next,loading:false});
+   }catch{/* A cache miss or disconnection must leave the reader untouched. */}
+  };
+  const schedule=()=>{
+   clearTimeout(timer);
+   const version=++revision;
+   timer=window.setTimeout(()=>void upgrade(version),120);
+  };
+  const available=(event:Event)=>{
+   const detail=(event as CustomEvent<{api:RMusicClient;id?:string}>).detail;
+   if(detail.api!==api||source||(detail.id&&detail.id!==id))return;
+   event.preventDefault();
+   schedule();
+  };
+  const resume=()=>{if(!document.hidden&&!source)schedule();};
+  window.addEventListener(availableEvent,available);
+  document.addEventListener("visibilitychange",resume);
+  return()=>{
+   active=false;
+   clearTimeout(timer);
+   window.removeEventListener(availableEvent,available);
+   document.removeEventListener("visibilitychange",resume);
+  };
  },[api,id,source,reload,resourceKey]);
  const refresh=()=>{
   if(!id)return;

@@ -383,10 +383,13 @@ pub(crate) async fn patch(s: &AppState, a: &Auth, id: &str, v: &Value) -> ApiRes
     let mut g = by_zone(s, id).await?.ok_or_else(ApiError::missing)?;
     let mut z = state(s, &g).await?;
     let fields = v.as_object().ok_or_else(|| ApiError::bad("设置须为对象"))?;
+    if fields.contains_key("volume") || fields.contains_key("muted") {
+        return Err(ApiError(StatusCode::CONFLICT,"member_volume_only".into(),"请逐台调节组合成员的音量或静音".into()));
+    }
     if fields.keys().any(|k| {
         !matches!(
             k.as_str(),
-            "name" | "volume" | "muted" | "repeat" | "shuffle" | "autoplay" | "transitions"
+            "name" | "repeat" | "shuffle" | "autoplay" | "transitions"
         )
     }) {
         return Err(ApiError::bad(
@@ -401,17 +404,6 @@ pub(crate) async fn patch(s: &AppState, a: &Auth, id: &str, v: &Value) -> ApiRes
         g.name = name.into();
         z.name = name.into();
         g.revision += 1;
-    }
-    if let Some(value) = fields.get("volume") {
-        z.volume = value
-            .as_f64()
-            .filter(|v| v.is_finite() && (0.0..=1.0).contains(v))
-            .ok_or_else(|| ApiError::bad("音量范围为 0 到 1"))?;
-    }
-    if let Some(value) = fields.get("muted") {
-        z.muted = value
-            .as_bool()
-            .ok_or_else(|| ApiError::bad("静音设置无效"))?;
     }
     if let Some(value) = fields.get("repeat") {
         let repeat = value.as_str().unwrap_or("");
@@ -459,13 +451,6 @@ pub(crate) async fn patch(s: &AppState, a: &Auth, id: &str, v: &Value) -> ApiRes
         candidate.dsp = z.dsp.clone();
         candidate.transitions = z.transitions.clone();
         crate::zones::processing_allowed(s, &candidate).await?;
-    }
-    if fields.contains_key("volume") || fields.contains_key("muted") {
-        let _zone = s.zone_lock.lock().await;
-        crate::sync_start::volume_all(
-            s, &g.zone_ids, fields.contains_key("volume").then_some(z.volume),
-            fields.contains_key("muted").then_some(z.muted),
-        ).await?;
     }
     if z.status != "playing"
         && ["repeat", "shuffle", "transitions"]

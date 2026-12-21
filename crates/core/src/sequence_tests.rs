@@ -828,7 +828,7 @@ async fn real_bridge_registration_authorizes_http_preparation_and_atomic_handoff
         format!("Bearer {}", f.token).parse().unwrap(),
     );
     let (mut ws, _) = tokio_tungstenite::connect_async(request).await.unwrap();
-    ws.send(Message::Text(json!({"type":"register","endpoint":{"id":"continuous-alsa","kind":"alsa","capabilities":{"continuous_pcm":true,"playback_instance":true,"media_url_api_relative":true}}}).to_string().into())).await.unwrap();
+    ws.send(Message::Text(json!({"type":"register","protocol_version":1,"rbp":{"major":1,"minor":0,"transport":"media_pull"},"endpoint":{"bridge_version":"1.0.0","id":"continuous-alsa","kind":"alsa","capabilities":{"http_pull":true,"continuous_pcm":true,"playback_instance":true,"media_url_api_relative":true}}}).to_string().into())).await.unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(3), async {
         while let Some(message) = ws.next().await {
             match message.unwrap() {

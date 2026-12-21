@@ -734,6 +734,7 @@ public final class MusicStore {
         acceptDeviceVolume(value["state"], endpoint: endpoint)
     }
     func setMuted(_ muted: Bool) async {
+        guard !isVolumeGroup else { return }
         await perform {
             guard let zone = self.zone else { return }
             let owner = volumeTargetID
@@ -751,6 +752,7 @@ public final class MusicStore {
         }
     }
     func setVolume(_ value: Double) async {
+        guard !isVolumeGroup else { return }
         await perform {
             guard value.isFinite, (0...1).contains(value), let zone = self.zone else { return }
             let owner = volumeTargetID
@@ -855,10 +857,12 @@ public final class MusicStore {
         case "portable_command": Task { await travel.receiveRemote(data, store: self) }
         case "portable_loudness": Task { await travel.receiveLoudness(data, store: self) }
         case "connection_ready":
+            if let id = details.trackID { details.lyricAvailable(id, store: self) }
             scheduleZoneEventRefresh()
             scheduleCollectionRefresh()
             travel.publishRemote(self, force: true)
         case "resync":
+            if let id = details.trackID { details.lyricAvailable(id, store: self) }
             scheduleZoneEventRefresh()
             scheduleCollectionRefresh()
         case "zones", "zones_changed":
@@ -895,6 +899,8 @@ public final class MusicStore {
         case "lyric_settings":
             if let source = data.object[CoreLyricSource.settingKey] { applyLyricDefault(source) }
             if data.object.keys.contains("translation_lyric_source") { refreshLyricTranslations() }
+        case "lyric_available":
+            if let track = data["track_id"].string { details.lyricAvailable(track, store: self) }
         case "lyric_selection":
             if let track = data["track_id"].string { details.invalidateLyricSelection(track, store: self) }
         case "autoplay": if data["zone_id"].string == selectedZoneID { radioRevision += 1 }

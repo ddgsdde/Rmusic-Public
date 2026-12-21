@@ -94,7 +94,7 @@ pub(in crate::sync_start) async fn advance(job:&mut Job,s:&AppState)->anyhow::Re
 pub(in crate::sync_start) async fn rearm(job:&mut Job,s:&AppState,index:usize,position:f64)->anyhow::Result<()> {
     let estimates=job.calibrations(s).await?;
     let permits=job.members.iter().map(|m|m.tx.clone().try_reserve_owned()).collect::<Result<Vec<_>,_>>().map_err(|_|anyhow::anyhow!("组队列换格式控制队列繁忙"))?;
-    let now=crate::clock::now_ns();let mut next=job.clone();control::reset_rate(&mut next);next.expires=now+PREPARE_NS;next.deadline=None;next.dispatched=false;next.phase="preparing".into();next.error=None;
+    let now=crate::clock::now_ns();let mut next=job.clone();next.sync_monitor=Default::default();control::reset_rate(&mut next);next.expires=now+PREPARE_NS;next.deadline=None;next.dispatched=false;next.phase="preparing".into();next.error=None;
     let queued=next.queue.is_some();
     let generation=next_start_generation(0);
     for (m,estimate) in next.members.iter_mut().zip(estimates){

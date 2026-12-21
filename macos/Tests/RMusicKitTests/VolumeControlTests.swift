@@ -20,3 +20,17 @@ import Testing
     #expect(!state.writing)
     state.reset()
 }
+
+@Test func volumeGroupReadsHardwareUnitsAndDisablesFixedOutputs() throws {
+    let raw:JSONValue = .object(["zone_id":.string("a"),"name":.string("音箱"),"online":.bool(true),"volume":.number(0.35),"muted":.bool(false),"volume_control":.string("device"),"device_volume":.object(["step_count":.number(61),"step_index":.number(21)])])
+    let row = try raw.decode(GroupVolumeMember.self)
+    #expect(row.level(nil) == "21 / 60 档")
+    #expect(row.level(0.5) == "30 / 60 档")
+    var values = raw.object
+    values["device_volume"] = .object(["display_unit":.string("db"),"gain_db":.number(-39)])
+    let gain = try JSONValue.object(values).decode(GroupVolumeMember.self)
+    #expect(gain.level(nil).hasSuffix(" dB"))
+    values["volume_control"] = .string("fixed")
+    let fixed = try JSONValue.object(values).decode(GroupVolumeMember.self)
+    #expect(!fixed.canSet && !fixed.canMute)
+}

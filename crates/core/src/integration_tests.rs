@@ -1596,12 +1596,65 @@ for line in sys.stdin:
     assert!(online >= 20, "only {online} online picks");
     assert!(items.iter().all(|t| t["source"] != "dailytest" || !t["id"].as_str().unwrap().ends_with("-0")));
     assert!(items[..3].iter().any(|t| t["source"] == "dailytest"));
+    let explore="/api/v1/recommendations/explore?limit=20";
+    for size in [19,101] {
+        assert_eq!(f.call("GET",&format!("/api/v1/recommendations/explore?limit={size}"),None).await.0,StatusCode::BAD_REQUEST);
+    }
+    let (status,initial) = f.call("GET",explore,None).await;
+    assert_eq!(status,StatusCode::OK,"{initial}");
+    assert_eq!(initial["pending"],true);
+    let ready = tokio::time::timeout(std::time::Duration::from_secs(30),async {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            let (status,row) = f.call("GET",explore,None).await;
+            assert_eq!(status,StatusCode::OK,"{row}");
+            if row["pending"] == false { break row; }
+        }
+    }).await.unwrap();
+    let suggestions = ready["items"].as_array().unwrap();
+    assert_eq!(suggestions.len(),20);
+    assert!(suggestions.iter().all(|t|t["source"]=="dailytest"&&!t["id"].as_str().unwrap().ends_with("-0")));
+    assert_eq!(ready,f.call("GET",explore,None).await.1);
+    let first = suggestions[0].clone();
+    f.s.db.run(move|c|{
+        c.execute("INSERT INTO tracks(id,title,artist,album,album_artist,source,format,recording_id,created_at)
+            VALUES('newly-owned',?1,?2,'','','local','flac','different-id',0)",
+            rusqlite::params![first["title"].as_str(),first["artist"].as_str()])?;
+        Ok(())
+    }).await.unwrap();
+    let (_,filtered) = f.call("GET",explore,None).await;
+    assert_eq!(filtered["items"].as_array().unwrap().len(),19);
+    assert_eq!(filtered["pending"],true);
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            let row = f.call("GET",explore,None).await.1;
+            if row["pending"] == false {
+                assert_eq!(row["items"].as_array().unwrap().len(),20);
+                assert_eq!(row["items"][0]["id"],suggestions[1]["id"]);
+                break;
+            }
+        }
+    }).await.unwrap();
+    // The half-hour scheduler should prepare the next day without a home request.
+    f.s.db.run(|c| {
+        c.execute("UPDATE personal_exploration SET day=date(day,'-1 day')", [])?;
+        Ok(())
+    }).await.unwrap();
+    assert!(filtered["items"].as_array().unwrap().iter().all(|t|t["id"]!=suggestions[0]["id"]));
     // A short initial response must remain readable and eligible for one background top-up.
     f.s.db.run(|c| {
         c.execute("UPDATE personal_daily_lists SET picks=json_array(json_set(json_extract(picks,'$[0]'),'$.generation',2))", [])?;
         Ok(())
     }).await.unwrap();
     crate::radio::personal::refresh_due(&f.s).await;
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        loop {
+            let count:i64 = f.s.db.read(|c|Ok(c.query_row("SELECT count(*) FROM personal_exploration WHERE checked_at>0 AND requested=20 AND json_array_length(picks)=20", [], |r|r.get(0))?)).await.unwrap();
+            if count == 2 { break; }
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        }
+    }).await.unwrap();
     let (_, refreshed) = f.call("GET", "/api/v1/recommendations/daily", None).await;
     let rows = refreshed["items"].as_array().unwrap();
     assert_eq!(rows.len(), 40);

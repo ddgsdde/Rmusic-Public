@@ -23,7 +23,7 @@ async fn members(f: &Fixture) -> Vec<models::Zone> {
         let (tx, mut rx) = tokio::sync::mpsc::channel(64);
         tokio::spawn(async move { while rx.recv().await.is_some() {} });
         f.s.bridges.write().await.insert(endpoint.clone(), tx);
-        f.s.endpoints.write().await.insert(endpoint.clone(),json!({"id":endpoint,"kind":"alsa","online":true,"capabilities":{"platform":"linux","playback_instance":true,"scheduled_start_v1":true,"scheduled_queue_v1":true,"group_output_v2":true,"group_output_final_v2":true,"measured_listens_v2":true,"host_clock_v1":true,"device_clock_v1":true,"programme_clock_v1":true}}));
+        f.s.endpoints.write().await.insert(endpoint.clone(),json!({"id":endpoint,"bridge_protocol":{"major":1,"negotiated":true,"transport":"media_pull","group":true},"kind":"alsa","online":true,"capabilities":{"http_pull":true,"continuous_pcm":true,"platform":"linux","playback_instance":true,"scheduled_start_v1":true,"scheduled_queue_v1":true,"group_output_v2":true,"group_output_final_v2":true,"measured_listens_v2":true,"host_clock_v1":true,"device_clock_v1":true,"programme_clock_v1":true}}));
         result.push(z);
     }
     result

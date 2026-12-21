@@ -99,6 +99,7 @@ async fn bridge_socket(s: AppState, socket: WebSocket, auth: Auth) {
     let mut ids = Vec::new();
     let mut clocks=std::collections::HashMap::<String,crate::clock::Filter>::new();
     let mut device_clocks=std::collections::HashMap::<String,crate::device_clock::DeviceFilter>::new();
+    let mut burst=0u8;
     let mut clock_tick=tokio::time::interval(std::time::Duration::from_secs(2));
     clock_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);clock_tick.tick().await;
     let mut heartbeat = tokio::time::interval(std::time::Duration::from_secs(20));
@@ -107,13 +108,26 @@ async fn bridge_socket(s: AppState, socket: WebSocket, auth: Auth) {
         tokio::select! {
             command=commands.recv()=>{let Some(command)=command else{break;};let removed=command["type"]=="remove_endpoint";
                 if command["stream_epoch"].is_u64() && !crate::embedded_bridge::activate(&s,&tx,&command).await {continue;}
+                // Collect up to three low-delay samples alongside prefetch.
+                // No extra polling after the burst; no delay to ready/commit.
+                if command["type"]=="prepare_start" && !clocks.is_empty() {
+                    burst=3;
+                    clock_tick.reset_after(std::time::Duration::from_millis(15));
+                }
                 if send.send(Message::Text(command.to_string().into())).await.is_err(){break;}if removed{break;}},
             message=receive.next()=>{
                 let received_at=crate::clock::now_ns();
                 last_seen=std::time::Instant::now();let v=match message{Some(Ok(Message::Text(text)))=>serde_json::from_str::<Value>(&text).ok(),Some(Ok(Message::Ping(p)))=>{let _=send.send(Message::Pong(p)).await;None},Some(Ok(Message::Pong(_)))=>None,Some(Ok(Message::Close(_)))|Some(Err(_))|None=>break,_=>None};
-                let Some(v)=v else{continue;};let _lease=crate::accounts::leases::read(&s,&account).await;let Ok(auth)=crate::auth::authenticate_hash(&s,owner.clone()).await else{break;};match v["type"].as_str().unwrap_or(""){
+                let Some(mut v)=v else{continue;};let _lease=crate::accounts::leases::read(&s,&account).await;let Ok(auth)=crate::auth::authenticate_hash(&s,owner.clone()).await else{break;};match v["type"].as_str().unwrap_or(""){
                     "register"=>{if ids.len()>=64{break;}let mut endpoint=v["endpoint"].clone();if let Some(object)=endpoint.as_object_mut(){object.remove("clock_calibration");object.remove("device_clock_calibration");object.remove("group_power");object.remove("group_power_clock_id");}let id=endpoint["id"].as_str().unwrap_or("").to_string();if id.is_empty()||id.len()>200||id=="browser-local"{continue;}
                         if crate::lan_bridges::endpoint(&auth).is_some_and(|own|own!=id){break;}
+                        // Never accept a claimed agreement or a previous session's playback snapshot.
+                        if let Some(obj) = endpoint.as_object_mut() {
+                            obj.remove("bridge_protocol");
+                            obj.remove("playback");
+                            obj.remove("ready_playback_id");
+                            obj.remove("clock");
+                        }
                         let embedded=match crate::embedded_bridge::register(&mut endpoint) {
                             Ok(value)=>value,
                             Err(error)=>{
@@ -121,11 +135,22 @@ async fn bridge_socket(s: AppState, socket: WebSocket, auth: Auth) {
                                 continue;
                             }
                         };
+                        let agreement = match rmusic_remote::bridge_protocol::negotiate(&v, &endpoint) {
+                            Ok(protocol) => protocol,
+                            Err(code) => {
+                                let error = json!({"type":"register_error","endpoint_id":id,"error":code});
+                                if send.send(Message::Text(error.to_string().into())).await.is_err() { break; }
+                                continue;
+                            }
+                        };
+                        let host_clock = (!embedded || agreement.group) && v["protocol_version"] == 1 && endpoint["capabilities"]["host_clock_v1"] == true;
+                        endpoint["bridge_protocol"] = json!(agreement);
                         {let _lock=s.zone_lock.lock().await;if crate::accounts::scope::claim(&s,&auth,"endpoint",&id).await.is_err(){break;}if crate::devices::is_removed(&s,&id).await.unwrap_or(true){break;}let _=crate::sync_start::peer_changed(&s,&id).await;endpoint["online"]=json!(true);endpoint["verified"]=json!(false);let mut bridges=s.bridges.write().await;s.endpoints.write().await.insert(id.clone(),endpoint);bridges.insert(id.clone(),tx.clone());s.clock_filters.write().await.remove(&id);drop(bridges);s.bridge_owners.write().await.insert(id.clone(),owner.clone());if !ids.contains(&id){ids.push(id.clone());}}
                         let mut reply=json!({"type":"registered","endpoint_id":id,"protocol_version":1,"buffered_android_resume":true});
                         if embedded {reply["embedded_pcm_v1"]=json!(true);}
-                        let _=send.send(Message::Text(reply.to_string().into())).await;
-                        device_clocks.remove(&id);clocks.remove(&id);if !embedded&&v["protocol_version"]==1&&v["endpoint"]["capabilities"]["host_clock_v1"]==true {let mut filter=crate::clock::Filter::default();let probe=filter.probe(&id,crate::clock::now_ns());clocks.insert(id.clone(),filter);if send.send(Message::Text(probe.to_string().into())).await.is_err(){break;}}
+                        reply["rbp"] = json!(agreement);
+                        if send.send(Message::Text(reply.to_string().into())).await.is_err() { break; }
+                        device_clocks.remove(&id);clocks.remove(&id);if host_clock {let mut filter=crate::clock::Filter::default();let probe=filter.probe(&id,crate::clock::now_ns());clocks.insert(id.clone(),filter);if send.send(Message::Text(probe.to_string().into())).await.is_err(){break;}}
                         s.emit("endpoints",json!({}));
                     },
                     "resume_buffered" => {
@@ -162,7 +187,7 @@ async fn bridge_socket(s: AppState, socket: WebSocket, auth: Auth) {
                             _ => false,
                         };
                         if v["type"]=="state"&&stale_transport&&s.endpoints.read().await.get(&z.endpoint_id).is_some_and(|e|e["capabilities"]["playback_instance"]==true){continue;}
-                        if s.endpoints.read().await.get(&z.endpoint_id).is_some_and(|e| e["capabilities"]["embedded_pcm_v1"].is_object()) {
+                        if s.endpoints.read().await.get(&z.endpoint_id).is_some_and(rmusic_remote::bridge_protocol::pcm_endpoint) {
                             if !v["stream_epoch"].is_u64() {continue;}
                             let mut endpoints=s.endpoints.write().await;
                             let Some(endpoint)=endpoints.get_mut(&z.endpoint_id) else {continue};
@@ -171,8 +196,13 @@ async fn bridge_socket(s: AppState, socket: WebSocket, auth: Auth) {
                                 endpoint["ready_playback_id"]=json!(z.playback_id);
                             }
                         }
+                        if v.get("signal_revision").is_some() && v.get("signal_path").is_none() {
+                            if let Some(endpoint) = s.endpoints.read().await.get(&z.endpoint_id) {
+                                rmusic_remote::bridge_protocol::restore_signal(&mut v,endpoint);
+                            }
+                        }
                         if v["signal_path"].is_object(){let mut playback=v.clone();playback["reported_at"]=json!(chrono::Utc::now().timestamp_millis());if let Some(endpoint)=s.endpoints.write().await.get_mut(&z.endpoint_id){endpoint["playback"]=playback.clone();}s.emit("endpoint_signal",json!({"endpoint_id":z.endpoint_id,"playback":playback}));}
-                        if v["status"]=="ended"{if z.status!="playing"{continue;}if let Some(position)=v["position"].as_f64().filter(|p|p.is_finite()&&*p>=0.){z.position=position;}else if let Some(t)=&z.track{if t.duration>0.{z.position=t.duration;}}let measured=s.endpoints.read().await.get(&z.endpoint_id).is_some_and(|e|e["capabilities"]["continuous_pcm"]==true);
+                        if v["status"]=="ended"{if z.status!="playing"{continue;}if let Some(position)=v["position"].as_f64().filter(|p|p.is_finite()&&*p>=0.){z.position=position;}else if let Some(t)=&z.track{if t.duration>0.{z.position=t.duration;}}let measured=s.endpoints.read().await.get(&z.endpoint_id).is_some_and(|e|e["capabilities"]["continuous_pcm"]==true && !rmusic_remote::bridge_protocol::pcm_endpoint(e));
                             if (measured||timing==2)&&v.get("frames").is_some(){
                                 let Some(frames)=v["frames"].as_u64() else{continue;};let Some(rate)=v["sample_rate"].as_u64().and_then(|r|u32::try_from(r).ok()) else{continue;};
                                 let accepted=if timing==2{crate::stats::output::progress(&s,&z,frames,rate,true).await}else{crate::stats::finish_device(&s,&z,frames,rate).await};if !accepted.unwrap_or(false){continue;}
@@ -217,7 +247,7 @@ async fn bridge_socket(s: AppState, socket: WebSocket, auth: Auth) {
                         }
                         else{if let Some(status)=v["status"].as_str(){if ["playing","paused","stopped"].contains(&status){z.status=status.into();}}if let Some(position)=v["position"].as_f64(){if position.is_finite()&&position>=0.{z.position=position;}}}
                         z.updated_at=chrono::Utc::now().timestamp_millis();if v["type"]=="state"&&v["status"]!="ended"{
-                            let measured=s.endpoints.read().await.get(&z.endpoint_id).is_some_and(|e|e["capabilities"]["continuous_pcm"]==true);
+                            let measured=s.endpoints.read().await.get(&z.endpoint_id).is_some_and(|e|e["capabilities"]["continuous_pcm"]==true && !rmusic_remote::bridge_protocol::pcm_endpoint(e));
                             if (measured||timing==2)&&v.get("frames").is_some(){
                                 let Some(frames)=v["frames"].as_u64() else{continue;};let Some(rate)=v["sample_rate"].as_u64().and_then(|r|u32::try_from(r).ok()) else{continue;};
                                 if timing==2{if let Err(error)=s.publish_output_progress(z,frames,rate).await{tracing::warn!(%error,"output progress failed");}}else{s.publish_device_progress(z,frames,rate).await;}
@@ -226,7 +256,12 @@ async fn bridge_socket(s: AppState, socket: WebSocket, auth: Auth) {
                     },_=>{}
                 }
             },
-            _=clock_tick.tick()=>{crate::visualization::expire(&s).await;for (id,filter) in clocks.iter_mut(){if !s.bridges.read().await.get(id).is_some_and(|registered|registered.same_channel(&tx)){continue;}let now=crate::clock::now_ns();if let Some(endpoint)=s.endpoints.write().await.get_mut(id){endpoint["clock_calibration"]=filter.estimate(now);if let Some(device)=device_clocks.get(id){endpoint["device_clock_calibration"]=device.latest(now,&filter.estimate(now));}}let probe=filter.probe(id,crate::clock::now_ns());if send.send(Message::Text(probe.to_string().into())).await.is_err(){break;}}},
+            _=clock_tick.tick()=>{
+                if burst>0 {
+                    burst-=1;
+                    if burst>0 {clock_tick.reset_after(std::time::Duration::from_millis(125));}
+                }
+                crate::visualization::expire(&s).await;for (id,filter) in clocks.iter_mut(){if !s.bridges.read().await.get(id).is_some_and(|registered|registered.same_channel(&tx)){continue;}let now=crate::clock::now_ns();if let Some(endpoint)=s.endpoints.write().await.get_mut(id){endpoint["clock_calibration"]=filter.estimate(now);if let Some(device)=device_clocks.get(id){endpoint["device_clock_calibration"]=device.latest(now,&filter.estimate(now));}}let probe=filter.probe(id,crate::clock::now_ns());if send.send(Message::Text(probe.to_string().into())).await.is_err(){break;}}},
             _=heartbeat.tick()=>{if !s.session_active(owner.clone()).await||last_seen.elapsed()>std::time::Duration::from_secs(70){break;}let owns_output={let bridges=s.bridges.read().await;ids.iter().any(|id|bridges.get(id).is_some_and(|registered|registered.same_channel(&tx)))};if !ids.is_empty()&&!owns_output{break;}if send.send(Message::Ping(vec![].into())).await.is_err(){break;}},
         }
     }

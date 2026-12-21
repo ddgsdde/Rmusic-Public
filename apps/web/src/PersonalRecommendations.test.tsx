@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { RMusicClient, type Track } from "@r-music/sdk";
-import { DailyPlaylist, PersonalRecommendations } from "./PersonalRecommendations";
+import { DailyPlaylist, ExplorationShelf, PersonalRecommendations } from "./PersonalRecommendations";
 import { SongButtons, SongCollectionProvider, SongMenuButton } from "./SongCollection";
 import { TrackContextMenuProvider } from "./TrackContextMenu";
 
@@ -129,4 +129,29 @@ it("收藏后静默等候，结果不抢焦点，取消收藏丢弃迟到的结�
   await act(async () => finish(daily));
   expect(host.querySelector("aside")).toBeNull();
   expect(play).not.toHaveBeenCalled();
+});
+
+it("歌曲探索独立选曲，生成完成后停止轮询，切换数量并使用当前列表播放", async () => {
+  const {api,request}=fixture(async()=>daily);
+  const play=vi.fn(async()=>{}), onOpen=vi.fn();
+  const ready={...daily,exploration:true,pending:false};
+  request.mockResolvedValueOnce({...ready,pending:true,items:[]}).mockResolvedValue(ready);
+  vi.useFakeTimers();
+  try {
+    await act(async()=>root.render(<ExplorationShelf api={api} play={play} canPlay onOpen={onOpen} onError={vi.fn()}/>));
+    expect(request.mock.calls[0][0]).toBe("/recommendations/explore?limit=40");
+    expect(host.textContent).toContain("正在选曲");
+    await act(async()=>{ await vi.advanceTimersByTimeAsync(9000); });
+    expect(request).toHaveBeenCalledTimes(2);
+    await act(async()=>button("查看全部 1 首").click());
+    expect(onOpen).toHaveBeenCalledWith(ready);
+    await act(async()=>button("播放 新发现").click());
+    expect(play).toHaveBeenCalledWith(match,[match]);
+    const select=host.querySelector("select")!;
+    await act(async()=>{ select.value="100"; select.dispatchEvent(new Event("change",{bubbles:true})); });
+    expect(request.mock.calls.at(-1)?.[0]).toBe("/recommendations/explore?limit=100");
+  } finally {
+    localStorage.removeItem("rmusic.exploration-limit");
+    vi.useRealTimers();
+  }
 });

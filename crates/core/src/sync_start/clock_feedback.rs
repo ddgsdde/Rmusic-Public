@@ -21,7 +21,7 @@ fn measure(job:&Job,i:usize,endpoint:&Value,host:&Value,now:u64)->Result<Measure
     let frequency=v["nominal_frequency_hz"].as_u64().filter(|n|*n>0).ok_or("设备计数单位无效")?;
     let source=serde_json::from_value::<Source>(v["source"].clone()).map_err(|_|"设备计数来源无效")?;
     let domain=serde_json::from_value::<Domain>(v["timestamp_domain"].clone()).map_err(|_|"设备时间域无效")?;
-    if !matches!(source,Source::WasapiTicks|Source::AlsaFrames|Source::AsioFrames|Source::AndroidFrames)||domain==Domain::DriverOpaque {return Err("当前设备时间域不可比较");}
+    if !matches!(source,Source::WasapiTicks|Source::AlsaFrames|Source::AsioFrames|Source::AndroidFrames|Source::CoreAudioFrames|Source::I2sFrames)||domain==Domain::DriverOpaque {return Err("当前设备时间域不可比较");}
     if a["zone_id"]!=m.zone.id||a["device_epoch"]!=epoch||a["device_counter"]!=v["counter"]||a["core_sample_ns"]!=v["core_sample_ns"] {return Err("节目反馈与当前设备采样不匹配");}
     let playback=a["core_playback_id"].as_str().ok_or("节目实例缺失")?;
     let track=if let Some(q)=&job.queue {
@@ -38,7 +38,7 @@ fn measure(job:&Job,i:usize,endpoint:&Value,host:&Value,now:u64)->Result<Measure
         let(frame,fraction,slope)=crate::device_clock::source_clock(a,output).ok_or("变速节目反馈无效")?;(frame,fraction,slope,2)
     };
     let network=v["host_network_uncertainty_ns"].as_u64().filter(|n|*n<=250_000_000).ok_or("宿主时间不确定度无效")?;
-    let deadline=job.deadline.ok_or("共同起播时刻缺失")?;
+    let deadline=job.deadline.ok_or("共同起播时刻缺失")?.saturating_add(m.delay_ns);
     if time.saturating_add(network).saturating_add(1_000_000)<deadline||output as u128*1_000_000_000>(now.saturating_sub(deadline) as u128+1_000_000_000)*rate as u128 {return Err("节目反馈超出当前起播范围");}
     let read_span=v["driver_read_span_ns"].as_u64().filter(|n|*n<=500_000_000).ok_or("驱动读取区间无效")?;
     let observation=&v["rate_observation"];
@@ -50,12 +50,16 @@ fn measure(job:&Job,i:usize,endpoint:&Value,host:&Value,now:u64)->Result<Measure
 
 /// Called after the endpoint's authenticated calibration was updated; no database/audio mutation.
 pub(super) async fn observe(s:&AppState,id:&str,tx:&mpsc::Sender<Value>) {
-    let endpoint=s.endpoints.read().await.get(id).cloned().unwrap_or(Value::Null);let now=crate::clock::now_ns();let host=s.host_clock_estimate(id,tx,now).await;
+    let now=crate::clock::now_ns();
     let mut registry=s.sync_starts.lock().await;
+    if !registry.jobs.values().any(|j| j.phase=="playing" && j.members.iter().any(|m| m.zone.endpoint_id==id && m.tx.same_channel(tx))) { return; }
+    let host=s.host_clock_estimate(id,tx,now).await;
+    let endpoints=s.endpoints.read().await;
+    let Some(endpoint)=endpoints.get(id) else { return; };
     for job in registry.jobs.values_mut().filter(|j|j.phase=="playing") {
         for i in 0..job.members.len() {
             if job.members[i].zone.endpoint_id!=id||!job.members[i].tx.same_channel(tx){continue;}
-            if let Ok(value)=measure(job,i,&endpoint,&host,now) {
+            if let Ok(value)=measure(job,i,endpoint,&host,now) {
                 let binding=&mut job.members[i].clock;
                 match binding {Binding::Unseen=>*binding=Binding::Seen(value.identity),Binding::Seen(old) if *old!=value.identity=>*binding=Binding::Changed,_=>{}}
             }
@@ -83,10 +87,12 @@ fn response(now:u64,state:&str,reference:Option<&str>,members:Vec<Value>)->Value
 pub(super) fn inactive()->Value {response(crate::clock::now_ns(),"inactive",None,Vec::new())}
 pub(super) async fn snapshot(job:&Job,s:&AppState)->Value {
     let now=crate::clock::now_ns();if job.phase!="playing"{return response(now,"inactive",None,Vec::new());}
-    let endpoints=s.endpoints.read().await.clone();let bridges=s.bridges.read().await.clone();let mut rows=Vec::new();
+    let mut rows=Vec::with_capacity(job.members.len());
     for (i,m) in job.members.iter().enumerate() {
         let host=s.host_clock_estimate(&m.zone.endpoint_id,&m.tx,now).await;
-        let value=if !bridges.get(&m.zone.endpoint_id).is_some_and(|tx|tx.same_channel(&m.tx)){Err("当前输出连接已变化")}else{
+        let current=s.bridges.read().await.get(&m.zone.endpoint_id).is_some_and(|tx|tx.same_channel(&m.tx));
+        let value=if !current {Err("当前输出连接已变化")}else{
+            let endpoints=s.endpoints.read().await;
             measure(job,i,endpoints.get(&m.zone.endpoint_id).unwrap_or(&Value::Null),&host,now).and_then(|value|match &m.clock {
                 Binding::Seen(identity) if *identity==value.identity=>Ok(value),Binding::Unseen=>Err("等待关联当前输出"),_=>Err("设备输出已重置，请重新起播")
             })
@@ -98,7 +104,9 @@ pub(super) async fn snapshot(job:&Job,s:&AppState)->Value {
         let m=&job.members[i];let mut entry=json!({"zone_id":m.zone.id,"endpoint_id":m.zone.endpoint_id,"available":row.is_ok(),"reason":row.as_ref().err(),"estimated_offset_ns":null,"relative_drift_ppm":null,"projection":null});
         if let Ok(value)=row {
             entry["device_epoch"]=json!(value.identity.epoch);entry["programme_clock_version"]=json!(value.identity.programme_version);entry["source_per_output"]=json!(value.slope);entry["valid_until_core_ns"]=json!(value.valid_until);entry["sample_age_ns"]=json!(now-value.time);entry["driver_read_span_ns"]=json!(value.read_span);entry["projection"]=json!(if value.ratio.is_some(){"observed"}else{"nominal"});
-            if let Some(r)=reference {let reference=rows[r].as_ref().unwrap();entry["estimated_offset_ns"]=json!(phase_ns(value,reference,now));entry["known_host_uncertainty_ns"]=json!(if i==r{0}else{value.network+reference.network});entry["relative_drift_ppm"]=json!(value.ratio.zip(reference.ratio).map(|(a,b)|(a/b-1.)*1e6));entry["relative_programme_drift_ppm"]=json!(value.ratio.zip(reference.ratio).map(|(a,b)|(a*value.slope/(b*reference.slope)-1.)*1e6));entry["processing_projection_uncertainty_ns"]=json!(if i==r{Some(0)}else{processing_bound(value,now).zip(processing_bound(reference,now)).map(|(a,b)|a.saturating_add(b))});}
+            if let Some(r)=reference {let reference=rows[r].as_ref().unwrap();let raw=phase_ns(value,reference,now);
+                entry["scheduled_delay_ns"]=json!(m.delay_ns);
+                entry["estimated_offset_ns"]=json!(raw.saturating_add(m.delay_ns as i64).saturating_sub(job.members[r].delay_ns as i64));entry["known_host_uncertainty_ns"]=json!(if i==r{0}else{value.network+reference.network});entry["relative_drift_ppm"]=json!(value.ratio.zip(reference.ratio).map(|(a,b)|(a/b-1.)*1e6));entry["relative_programme_drift_ppm"]=json!(value.ratio.zip(reference.ratio).map(|(a,b)|(a*value.slope/(b*reference.slope)-1.)*1e6));entry["processing_projection_uncertainty_ns"]=json!(if i==r{Some(0)}else{processing_bound(value,now).zip(processing_bound(reference,now)).map(|(a,b)|a.saturating_add(b))});}
         }members.push(entry);
     }
     let mut value=response(now,state,reference.map(|r|job.members[r].zone.id.as_str()),members);if job.request.automatic_rate_adjustment{value["correction"]=json!("experimental");}value

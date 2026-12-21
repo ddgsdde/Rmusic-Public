@@ -143,7 +143,7 @@ async fn session(
     .await?;
     socket
         .send(Message::Text(
-            json!({"type":"register","protocol_version":1,"endpoint":{
+            json!({"type":"register","protocol_version":1,"rbp":{"major":1,"minor":0,"transport":"media_pull"},"endpoint":{"bridge_version":env!("CARGO_PKG_VERSION"),
         "id":endpoint_id,"name":name,"kind":"airplay","online":true,"verified":false,
         "capabilities":{"http_pull":true,"playback_instance":true,"strict_sync":false,"gapless":false,"dsp":false,
             "pause":"rebuffer","seek":"rebuffer","airplay_adapter":"pyatv","bit_perfect":false}}})
@@ -151,6 +151,8 @@ async fn session(
             .into(),
         ))
         .await?;
+    let mut registered = false;
+    let mut handshake = rmusic_remote::bridge_protocol::SignalEncoder::default();
     let mut proxy: Option<MediaProxy> = None;
     let mut zone_id = String::new();
     let mut track_id = String::new();
@@ -175,6 +177,13 @@ async fn session(
                 };
                 let value: Value = serde_json::from_str(&text)?;
                 let command = value.get("command").unwrap_or(&value);
+                if command["type"] == "registered" {
+                    handshake.registered(command,endpoint_id).map_err(anyhow::Error::msg)?;
+                    registered = true;
+                } else if !registered || command["type"] == "register_error" {
+                    anyhow::bail!("RBP registration required")
+                }
+
                 let kind = command["type"].as_str().unwrap_or("");
                 let action: Result<()> = async {
                     match kind {

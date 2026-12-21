@@ -302,7 +302,7 @@ pub(crate) async fn command_internal(
         _=>return Err(ApiError::bad("实际帧报告须包含有效位置、帧数和采样率"))
     };
     let measured_pause=device.is_some()&&z.status=="paused"&&v.status.as_deref().is_none_or(|status|status=="paused");
-    let continuous=s.endpoints.read().await.get(&z.endpoint_id).is_some_and(|e|e["capabilities"]["continuous_pcm"]==true);
+    let continuous=s.endpoints.read().await.get(&z.endpoint_id).is_some_and(|e|e["capabilities"]["continuous_pcm"]==true && !rmusic_remote::bridge_protocol::pcm_endpoint(e));
     if v.device_failed&&(!v.recoverable||action!="progress") {return Err(ApiError::bad("设备中断须使用可恢复进度报告"));}
     if let Some(stamp)=&v.system_suspend {stamp.validate()?;if !v.device_failed{return Err(ApiError::bad("系统挂起须使用设备中断报告"));}}
     if action=="progress"&&v.recoverable {

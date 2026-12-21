@@ -124,7 +124,7 @@ impl PluginManager {
         let catalog = matches!(method, "metadata" | "related_catalog" | "artist_albums" | "album_catalog" | "artist_profile");
         let catalog_batch = matches!(method, "related_catalog" | "artist_albums" | "album_catalog" | "artist_profile"
             | "playlists" | "playlist_tracks" | "playlist_snapshot" | "playlist_apply" | "sync" | "browse" | "recommendations");
-        let isolated_candidate = crate::traffic::background() || method == "lyrics";
+        let isolated_candidate = crate::traffic::background() || matches!(method, "lyrics" | "lyric_lookup");
         let playback_read = matches!(method, "resolve" | "search" | "lyrics" | "track_lookup" | "qualities" | "health");
         let descriptor = if catalog || catalog_batch || isolated_candidate || playback_read {
             tokio::fs::read(self.dir.join(id).join("manifest.json")).await.ok()
@@ -143,6 +143,9 @@ impl PluginManager {
         let isolated = isolated_candidate && !anonymous && !catalog
             && supports(if method == "lyrics" { "isolated_lyrics_v1" } else { "isolated_background_v1" });
         let key = if background { format!("{id}:metadata") }
+            // An anonymous lyric request should not queue behind artwork and comments.
+            // Only opt-in providers can run another process, still subject to traffic limits.
+            else if method == "lyric_lookup" && supports("isolated_lyrics_v1") { format!("{id}:public-lyrics") }
             else if anonymous { format!("{id}:public") }
             else if isolated { format!("{id}:{}", if method=="lyrics" {"lyrics"} else {"background"}) }
             else if separate_batch { format!("{id}:catalog") }
@@ -312,7 +315,7 @@ impl PluginManager {
     }
     pub async fn stop(&self, id: &str) {
         self.yield_background();
-        for key in [id.to_owned(),format!("{id}:metadata"),format!("{id}:public"),format!("{id}:background"),format!("{id}:lyrics"),format!("{id}:catalog")] {
+        for key in [id.to_owned(),format!("{id}:metadata"),format!("{id}:public"),format!("{id}:public-lyrics"),format!("{id}:background"),format!("{id}:lyrics"),format!("{id}:catalog")] {
             let process=self.processes.lock().await.remove(&key);
             if let Some(p) = process {
                 let _ = p.lock().await.child.kill().await;

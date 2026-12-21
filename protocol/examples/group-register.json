@@ -1,0 +1,29 @@
+{
+  "type": "register",
+  "protocol_version": 1,
+  "rbp": {
+    "major": 1,
+    "minor": 0,
+    "transport": "media_pull",
+    "signal_delta_v1": true
+  },
+  "endpoint": {
+    "id": "group-speaker",
+    "name": "Media",
+    "kind": "embedded",
+    "capabilities": {
+      "playback_instance": true,
+      "http_pull": true,
+      "continuous_pcm": true,
+      "scheduled_start_v1": true,
+      "scheduled_queue_v1": true,
+      "group_output_v2": true,
+      "group_output_final_v2": true,
+      "measured_listens_v2": true,
+      "host_clock_v1": true,
+      "device_clock_v1": true,
+      "programme_clock_v1": true
+    },
+    "bridge_version": "1.0.0"
+  }
+}

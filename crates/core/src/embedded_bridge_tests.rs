@@ -39,7 +39,7 @@ async fn register(address: std::net::SocketAddr, token: &str) -> Socket {
     req.headers_mut()
         .insert("Authorization", format!("Bearer {token}").parse().unwrap());
     let (mut socket, _) = tokio_tungstenite::connect_async(req).await.unwrap();
-    send(&mut socket,json!({"type":"register","protocol_version":1,"endpoint":{
+    send(&mut socket,json!({"type":"register","protocol_version":1,"rbp":{"major":1,"minor":0,"transport":"pcm_pull"},"endpoint":{"bridge_version":"1.0.0",
         "id":"p4","kind":"embedded","name":"P4","device_telemetry":{"battery_percent":90},
         "capabilities":{"embedded_pcm_v1":{"rates_hz":[44100,48000,96000],"formats":["s16le","s24le"],"channels":[1,2]}}
     }})).await;
@@ -350,5 +350,60 @@ async fn embedded_bridge_applies_saved_limits_to_pcm_and_rejects_excess() {
     let bytes = response.bytes().await.unwrap();
     assert_eq!(bytes.len(), 44100 * 2 * 2);
     assert!(bytes.iter().any(|b| *b != 0));
+    server.abort();
+}
+
+#[tokio::test]
+async fn rbp_negotiation_preserves_pcm_and_rejects_conflicting_offers_atomically() {
+    let f=Fixture::new().await;
+    let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address=listener.local_addr().unwrap();
+    let app=f.app.clone();
+    let server=tokio::spawn(async move { axum::serve(listener,app).await.unwrap(); });
+    let mut socket=register(address,&f.token).await;
+    let endpoint=||async { f.s.endpoints.read().await.get("p4").unwrap().clone() };
+    assert_eq!(endpoint().await["bridge_protocol"]["negotiated"],true);
+    send(&mut socket,json!({"type":"register","protocol_version":1,"endpoint":{"id":"p4","kind":"alsa"}})).await;
+    assert_eq!(receive(&mut socket,"register_error").await["error"],"rbp_required");
+    assert_eq!(endpoint().await["bridge_version"],"1.0.0");
+    let mut msg=json!({"type":"register","protocol_version":1,
+        "rbp":{"major":1,"minor":1,"transport":"pcm_pull","signal_delta_v1":true},
+        "endpoint":{"id":"p4","bridge_version":"1.0.0","name":"P4","kind":"alsa","bridge_protocol":{"group":true},
+        "playback":{"signal_path":{"fake":true}},"capabilities":{
+        "embedded_pcm_v1":{"profiles":[{"rate_hz":48000,"bits":16,"channels":2}]},
+        "group_output_v2":true,"continuous_pcm":true,"host_clock_v1":true}}});
+    send(&mut socket,msg.clone()).await;
+    let reply=receive(&mut socket,"registered").await;
+    assert_eq!(reply["rbp"]["transport"],"pcm_pull");
+    assert_eq!(reply["rbp"]["minor"],0);
+    assert_eq!(reply["embedded_pcm_v1"],true);
+    let stored=endpoint().await;
+    assert_eq!(stored["bridge_protocol"],reply["rbp"]);
+    assert_eq!(stored["bridge_protocol"]["group"],false);
+    assert!(stored["playback"].is_null());
+    assert!(!crate::device_groups::eligible(&stored));
+    assert_eq!(stored["capabilities"]["group_output_v2"],false);
+    msg["rbp"]["transport"]=json!("media_pull");
+    send(&mut socket,msg.clone()).await;
+    assert_eq!(receive(&mut socket,"register_error").await["error"],"rbp_transport_mismatch");
+    assert_eq!(stored,endpoint().await);
+    msg["endpoint"]["kind"]=json!("network_player");
+    msg["endpoint"]["capabilities"]=json!({"http_pull":true,"playback_instance":true,
+        "continuous_pcm":true,"scheduled_start_v1":true,"scheduled_queue_v1":true,"group_output_v2":true,
+        "group_output_final_v2":true,"measured_listens_v2":true,"host_clock_v1":true,
+        "device_clock_v1":true,"programme_clock_v1":true});
+    send(&mut socket,msg.clone()).await;
+    assert_eq!(receive(&mut socket,"registered").await["rbp"]["group"],true);
+    assert!(crate::device_groups::eligible(&endpoint().await));
+    msg["rbp"]["transport"]=json!("pcm_pull");
+    msg["endpoint"]["kind"]=json!("embedded");
+    msg["endpoint"]["capabilities"]["pcm_group_v1"]=json!(true);
+    msg["endpoint"]["capabilities"]["embedded_pcm_v1"]=json!({"profiles":[{"rate_hz":48000,"bits":16,"channels":2}]});
+    send(&mut socket,msg).await;
+    let reply=receive(&mut socket,"registered").await;
+    assert_eq!(reply["rbp"]["group"],true);
+    assert_eq!(reply["rbp"]["transport"],"pcm_pull");
+    assert_eq!(receive(&mut socket,"clock_probe").await["endpoint_id"],"p4");
+    assert!(crate::device_groups::eligible(&endpoint().await));
     server.abort();
 }

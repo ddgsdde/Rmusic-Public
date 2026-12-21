@@ -1,0 +1,14 @@
+{
+  "type": "registered",
+  "endpoint_id": "group-speaker",
+  "protocol_version": 1,
+  "buffered_android_resume": true,
+  "rbp": {
+    "major": 1,
+    "minor": 0,
+    "transport": "media_pull",
+    "negotiated": true,
+    "signal_delta_v1": true,
+    "group": true
+  }
+}

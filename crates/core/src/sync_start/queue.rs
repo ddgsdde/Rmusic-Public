@@ -188,3 +188,25 @@ pub(crate) async fn preparation(s:&AppState,zone:&str,endpoint:&str,track:&str,p
     let mut pending=member.zone.clone();pending.status="playing".into();
     Some((job.request.request_id.clone(),pending))
 }
+
+/// Authorize a pre-roll or a reserved successor before its public zone is
+/// committed. A seek, cancellation or reconnect invalidates the old grant.
+pub(crate) async fn pcm_context(
+    s: &AppState, group: &str, zone: &str, endpoint: &str, playback: &str, track: &str,
+) -> Option<(u64, crate::embedded_bridge::Format)> {
+    let registry = s.sync_starts.lock().await;
+    let job = registry.jobs.get(group)?;
+    if !matches!(job.phase.as_str(), "preparing" | "committed" | "playing") || control::draining(job) {
+        return None;
+    }
+    let (i, member) = job.members.iter().enumerate()
+        .find(|(_, m)| m.zone.id == zone && m.zone.endpoint_id == endpoint)?;
+    let q = job.queue.as_ref()?;
+    let index = *q.known.get(i)?.get(playback)?;
+    if index < member.zone.queue_index || member.zone.queue.get(index)?.id != track
+        || q.source_ended(i, index) || member.phase == "ended"
+        || !s.bridges.read().await.get(endpoint)?.same_channel(&member.tx) {
+        return None;
+    }
+    Some((member.token["generation"].as_u64()?, member.pcm?))
+}

@@ -89,3 +89,9 @@
 @media(max-width:700px) {
   .daily-playlist-page .discovery-track,.daily-page-columns { grid-template-columns:minmax(0,1fr) 42px 54px; gap:8px; }
 }
+.personal-daily .section-heading:has(select) { flex-wrap:wrap; justify-content:flex-start; gap:10px; }
+.personal-daily .section-heading select {
+  width:auto; min-height:28px; padding:3px 8px; border:1px solid var(--border);
+  background:var(--surface); color:var(--text); border-radius:8px; font:inherit; font-size:12px;
+}
+.personal-daily .section-heading select + .daily-shelf-actions { margin-inline-start:auto; }

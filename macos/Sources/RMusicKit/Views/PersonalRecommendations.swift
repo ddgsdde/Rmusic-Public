@@ -79,6 +79,7 @@ struct DailyPlaylistSnapshot {
     let date: String
     let tracks: [Track]
     let scores: [String: JSONValue]
+    var title: String = "每日歌单"
 }
 
 struct DailyPlaylistSection: View {
@@ -86,6 +87,9 @@ struct DailyPlaylistSection: View {
     var coverSize: CGFloat = 142
     let open: (DailyPlaylistSnapshot) -> Void
     var shared: ResourceStore? = nil
+    var exploration = false
+    @AppStorage("explorationLimit") private var limit = 40
+    private var heading: String { exploration ? "歌曲探索" : "每日歌单" }
     @StoredState private var own = ResourceStore()
     private var daily: ResourceStore { shared ?? own }
     @Environment(\.scenePhase) private var phase
@@ -94,11 +98,19 @@ struct DailyPlaylistSection: View {
         let tracks = (try? daily.value["items"].decode([Track].self)) ?? []
         VStack(alignment: .leading, spacing: 15) {
             HStack {
-                Text("每日歌单").font(.system(size: 16, weight: .semibold))
+                Text(heading).font(.system(size: 16, weight: .semibold))
+                if exploration {
+                    Picker("每日探索数量", selection: $limit) {
+                        ForEach([20, 40, 60, 80, 100], id: \.self) { Text("每天 \($0) 首").tag($0) }
+                    }.labelsHidden().frame(width: 112).controlSize(.small)
+                }
                 Spacer()
                 if !tracks.isEmpty {
+                    if exploration && daily.value["pending"] == .bool(true) {
+                        Text("正在补充…").font(.caption).foregroundStyle(.secondary)
+                    }
                     Button("查看全部 \(tracks.count) 首", systemImage: "arrow.up.right") {
-                        open(DailyPlaylistSnapshot(date: daily.value["date"].text, tracks: tracks, scores: daily.value["scores"].object))
+                        open(DailyPlaylistSnapshot(date: daily.value["date"].text, tracks: tracks, scores: daily.value["scores"].object, title: heading))
                     }
                         .font(.system(size: 11)).foregroundStyle(.secondary).buttonStyle(MusicControlStyle())
                 } else if daily.error != nil {
@@ -106,7 +118,7 @@ struct DailyPlaylistSection: View {
                 }
             }
             if tracks.isEmpty {
-                Text(daily.error != nil ? "暂时无法读取" : daily.value == .null ? "正在选曲…" : "暂无可用曲目")
+                Text(daily.error != nil ? "暂时无法读取" : daily.value == .null || daily.value["pending"] == .bool(true) ? "正在选曲…" : "暂无可用曲目")
                     .font(.caption).foregroundStyle(.secondary)
             } else {
                 ScrollView(.horizontal) {
@@ -125,15 +137,15 @@ struct DailyPlaylistSection: View {
                 }.scrollIndicators(.visible)
             }
         }
-        .task(id: "\(store.sessionID):\(phase == .active)") {
-            guard shared == nil, phase == .active else { return }
+        .task(id: "\(store.sessionID):\(phase == .active):\(limit):\(store.coreReachable)") {
+            guard shared == nil, phase == .active, store.coreReachable else { return }
             while !Task.isCancelled {
                 await load()
-                do { try await Task.sleep(for: .seconds(1800)) } catch { return }
+                do { try await Task.sleep(for: .seconds(daily.error == nil && daily.value["pending"] == .bool(true) ? 4 : 1800)) } catch { return }
             }
         }
     }
-    private func load() async { await daily.load("/recommendations/daily", store: store) }
+    private func load() async { await daily.load(exploration ? "/recommendations/explore?limit=\(limit)" : "/recommendations/daily", store: store) }
 }
 
 struct DailyPlaylistPage: View {
@@ -152,7 +164,7 @@ struct DailyPlaylistPage: View {
                     ArtworkView(track: snapshot.tracks.first(where: { $0.cover_url?.isEmpty == false }) ?? snapshot.tracks.first,
                                 store: store, radius: 20).frame(width: 130, height: 130)
                     VStack(alignment: .leading, spacing: 12) {
-                        Text("每日歌单").font(.system(size: 30, weight: .bold)).accessibilityAddTraits(.isHeader)
+                        Text(snapshot.title).font(.system(size: 30, weight: .bold)).accessibilityAddTraits(.isHeader)
                         Text(([snapshot.date].filter { !$0.isEmpty } + ["\(snapshot.tracks.count) 首歌曲"]).joined(separator: " · "))
                             .font(.callout).foregroundStyle(.secondary)
                         Button("播放全部", systemImage: "play.fill") {

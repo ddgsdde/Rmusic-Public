@@ -31,6 +31,11 @@ class EndpointSocket(
     private val mutable = MutableStateFlow(false)
     val online = mutable.asStateFlow()
 
+    private fun registration() = json(
+        "type" to "register", "protocol_version" to 1, "endpoint" to endpoint,
+        "rbp" to json("major" to 1, "minor" to 0, "transport" to "media_pull"),
+    )
+
     fun connect() {
         reconnect?.cancel()
         val epoch = ++generation
@@ -56,10 +61,10 @@ class EndpointSocket(
                             ws.close(1000, "superseded")
                             return
                         }
-                        retry = 0
+                        if (eventsOnly) retry = 0
                         mutable.value = eventsOnly
                         if (!eventsOnly)
-                            ws.send(json("type" to "register", "endpoint" to endpoint).toString())
+                            ws.send(registration().toString())
                     }
 
                     override fun onMessage(ws: WebSocket, text: String) {
@@ -69,7 +74,20 @@ class EndpointSocket(
                         )
                             return
                         val value = runCatching { JSONObject(text) }.getOrNull() ?: return
-                        if (value.text("type") == "registered") mutable.value = true
+                        if (!eventsOnly && value.text("type") == "registered") {
+                            val rbp = value.optJSONObject("rbp")
+                            if (value.text("endpoint_id") != endpoint.text("id") || value.optInt("protocol_version") != 1 ||
+                                rbp == null || rbp.optInt("major") != 1 || rbp.optInt("minor", -1) != 0 ||
+                                !rbp.optBoolean("negotiated") || rbp.text("transport") != "media_pull") {
+                                ws.close(1002, "RBP 1.0 required")
+                                return
+                            }
+                            retry = 0
+                            mutable.value = true
+                        } else if (!eventsOnly && (!mutable.value || value.text("type") == "register_error")) {
+                            ws.close(1002, "RBP registration required")
+                            return
+                        }
                         scope.launch {
                             if (epoch != generation) return@launch
                             if (eventsOnly && !eventsReady) {
@@ -122,7 +140,7 @@ class EndpointSocket(
 
     fun rename(name: String) {
         endpoint.put("name", name)
-        if (!eventsOnly && online.value) send(json("type" to "register", "endpoint" to endpoint))
+        if (!eventsOnly && online.value) send(registration())
     }
 
     fun send(value: JSONObject): Boolean = socket?.send(value.toString()) == true

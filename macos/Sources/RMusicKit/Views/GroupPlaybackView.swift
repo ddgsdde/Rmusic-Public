@@ -20,8 +20,6 @@ struct GroupPlaybackView: View {
     store.zones.filter { zone in
       !zone.id.hasPrefix("travel-") && (!held.contains(zone.id) || editingGroup?["zone_ids"].array.contains(.string(zone.id)) == true) && store.endpointSnapshot.contains { endpoint in
         endpoint["id"].text == zone.endpoint_id && GroupRequest.eligible(endpoint)
-          && ["coreaudio", "wasapi", "asio", "alsa"].contains(endpoint["kind"].text)
-          && endpoint["capabilities"]["platform"].text != "android"
       }
     }
   }
@@ -49,13 +47,18 @@ struct GroupPlaybackView: View {
       } else if !capabilities.loading {
         Text("当前 Core 尚未提供设备组合，请更新 Core 后使用。").font(.callout).foregroundStyle(.secondary)
       }
-      Text("同步成员支持 Mac、Windows 原生客户端和 Linux 网桥。网页与安卓可以遥控组合，不作为同步输出。").font(.caption).foregroundStyle(.secondary)
+      Text("可混合选择支持同步的电脑网桥和嵌入式音箱。").font(.caption).foregroundStyle(.secondary)
+      ForEach(Array(store.endpointSnapshot.filter {
+        $0["online"].boolean && $0["bridge_protocol"]["transport"].text == "pcm_pull" && !$0["bridge_protocol"]["group"].boolean
+      }.enumerated()), id: \.offset) { _, endpoint in
+        Text("\(endpoint["name"].text) 当前仅支持单独播放，需升级支持组合同步的固件。").font(.caption).foregroundStyle(.secondary)
+      }
     }
     .task(id: "\(store.sessionID):\(store.outputs.roaming):\(refresh)") {
       await capabilities.load("/status", store: store)
       while supported && store.connected && !Task.isCancelled {
         await groups.load("/device-groups", store: store)
-        do { try await Task.sleep(for: .seconds(5)) } catch { return }
+        do { try await Task.sleep(for: .seconds(10)) } catch { return }
       }
     }
     .sheet(isPresented: Binding(get: { dissolving != nil }, set: { if !$0 { dissolving = nil } })) {
@@ -83,16 +86,7 @@ struct GroupPlaybackView: View {
         Spacer()
         if store.selectedZoneID == zone?.id { Image(systemName: "checkmark.circle.fill").foregroundStyle(MusicStyle.accent) }
       }
-      ForEach(group["members"].array.compactMap { try? $0.decode(GroupVolumeMember.self) }) { member in
-        GroupMemberVolume(store: store, group: group["id"].text, member: member) { saved in
-          var items = groups.value["items"].array
-          guard let index = items.firstIndex(where: { $0["id"] == group["id"] }) else { return }
-          var row = items[index].object
-          row["members"] = .array(items[index]["members"].array.map { $0["zone_id"] == saved["zone_id"] ? saved : $0 })
-          items[index] = .object(row)
-          groups.value = .object(["items": .array(items)])
-        }
-      }
+      GroupMemberControls(store: store, group: group, groups: groups)
       if let zone, let track = zone.track { Text(track.title).font(.callout).lineLimit(1); Text("\(zone.queue.count) 首歌曲").font(.caption).foregroundStyle(.secondary) }
       if let error = group["error"].string { Text(error).font(.caption).foregroundStyle(.orange) }
       Divider()
@@ -172,13 +166,43 @@ struct GroupPlaybackView: View {
   }
 }
 
-private struct GroupVolumeMember: Decodable, Identifiable {
+struct GroupVolumeMember: Decodable, Identifiable {
   let zone_id: String
   let name: String
   let online: Bool
   let volume: Double
   let muted: Bool
+  let device_volume: JSONValue?
+  let volume_control: String?
+  let volume_supported: Bool?
+  let mute_supported: Bool?
+  let volume_max: Double?
+  let delay_ms: Int?
+  let network_rtt_ms: Double?
+  var networkLabel: String {
+    guard online, let rtt = network_rtt_ms else { return "网络往返 —" }
+    return "网络往返 \(rtt.formatted(.number.precision(.fractionLength(1)))) ms"
+  }
   var id: String { zone_id }
+  var canSet: Bool { online && volume_supported != false && volume_control != "fixed" }
+  var canMute: Bool { online && mute_supported != false && volume_control != "fixed" }
+  var label: String {
+    if !online { return "离线" }
+    if volume_control == "fixed" { return "固定音量" }
+    if volume_control == "device" { return canSet ? "硬件音量" : "等待设备上报" }
+    return "软件音量"
+  }
+  func level(_ draft: Double?) -> String {
+    guard canSet else { return "—" }
+    if volume_control == "device", let hw = device_volume {
+      if draft == nil, let text = hw.hardwareLevel { return text }
+      let count = hw["step_count"].integer
+      if hw["display_unit"].string != "db", count > 1, let draft {
+        return "\(Int((draft * Double(count - 1)).rounded())) / \(count - 1) 档"
+      }
+    }
+    return "\(Int(((draft ?? volume) * 100).rounded()))%"
+  }
 }
 
 private struct GroupMemberVolume: View {
@@ -188,28 +212,63 @@ private struct GroupMemberVolume: View {
   let accept: (JSONValue) -> Void
   @StoredState private var control = VolumeControlState()
   @State private var muting = false
+  @State private var delayDraft: Int?
+  @State private var saving = false
   var body: some View {
     VStack(alignment: .leading, spacing: 5) {
-      Text(member.online ? member.name : "\(member.name) · 离线").font(.caption).foregroundStyle(.secondary)
+      HStack {
+        Text(member.name).lineLimit(1)
+        Text(member.label).foregroundStyle(.secondary)
+        Spacer()
+        Text(member.level(control.draft)).monospacedDigit()
+      }.font(.caption)
       HStack {
         Button(member.muted ? "取消静音" : "静音", systemImage: member.muted ? "speaker.slash" : "speaker.wave.2") {
           muting = true
           Task { defer { muting = false }; await save(.object(["muted": .bool(!member.muted)])) }
-        }.labelStyle(.iconOnly).disabled(muting || control.writing)
+        }.labelStyle(.iconOnly).disabled(!member.canMute || muting || control.writing)
         Slider(value: Binding(get: { min(1, max(0, control.draft ?? member.volume)) }, set: submit), in: 0...1) { editing in
           if editing { control.editing = true } else { control.finishEditing() }
         }
         .accessibilityLabel("\(member.name) 音量")
-        .background(VolumeWheelInput(enabled: member.online && !muting) { delta, precise in
+        .background(VolumeWheelInput(enabled: member.canSet && !muting) { delta, precise in
           submit(wheelVolume(control.draft ?? member.volume, delta: delta, precise: precise))
         })
-        .disabled(muting)
-        Text("\(Int(((control.draft ?? member.volume) * 100).rounded()))%").font(.caption.monospacedDigit()).frame(width: 35, alignment: .trailing)
+        .disabled(!member.canSet || muting)
+      }
+      if let saved = member.delay_ms {
+        let delay = delayDraft ?? saved
+        HStack(spacing: 6) {
+          Text(member.networkLabel).foregroundStyle(.secondary).monospacedDigit()
+          Spacer(minLength: 2)
+          Text("校正")
+          TextField("ms", value: Binding(get: { delay }, set: { delayDraft = min(500, max(-500, $0)) }), format: .number.grouping(.never))
+            .frame(width: 46).monospacedDigit().accessibilityLabel("延迟校正，毫秒")
+            .onSubmit { commitDelay(saved) }
+          Text("ms")
+          Stepper("调整", value: Binding(get: { delay }, set: { delayDraft = $0 }), in: -500...500).labelsHidden()
+          Button { delayDraft = 0 } label: { Image(systemName: "arrow.counterclockwise") }.help("恢复至 0 ms").disabled(delay == 0)
+          Button("保存") { commitDelay(saved) }.disabled(delay == saved)
+        }.font(.caption).controlSize(.small).disabled(saving)
+          .help("负值提前，正值延后。下次起播生效，不改变当前播放。")
       }
     }.onDisappear { control.reset() }
   }
+  private func commitDelay(_ saved: Int) {
+    guard !saving, let value = delayDraft, value != saved else { return }
+    saving = true
+    Task {
+      defer { saving = false }
+      let session = store.sessionID
+      await store.perform {
+        let row = try await store.api("/device-groups/\(group.pathComponentEncoded)/members/\(member.id.pathComponentEncoded)/delay", method: "PATCH", body: .object(["delay_ms": .number(Double(value))]))
+        if session == store.sessionID { accept(row); delayDraft = nil }
+      }
+    }
+  }
   private func submit(_ volume: Double) {
-    control.submit(volume) { await save(.object(["volume": .number($0)])) }
+    guard member.canSet else { return }
+    control.submit(min(volume, member.volume_max ?? 1)) { await save(.object(["volume": .number($0)])) }
   }
   private func save(_ body: JSONValue) async {
     let session = store.sessionID
@@ -217,5 +276,52 @@ private struct GroupMemberVolume: View {
       let row = try await store.api("/device-groups/\(group.pathComponentEncoded)/members/\(member.id.pathComponentEncoded)/volume", method: "PATCH", body: body)
       if session == store.sessionID { accept(row) }
     }
+  }
+}
+
+private struct GroupMemberControls: View {
+  let store: MusicStore
+  let group: JSONValue
+  let groups: ResourceStore
+  var body: some View {
+    VStack(alignment: .leading, spacing: 14) {
+      ForEach(group["members"].array.compactMap { try? $0.decode(GroupVolumeMember.self) }) { member in
+        GroupMemberVolume(store: store, group: group["id"].text, member: member) { saved in
+          var items = groups.value["items"].array
+          guard let index = items.firstIndex(where: { $0["id"] == group["id"] }) else { return }
+          var row = items[index].object
+          row["members"] = .array(items[index]["members"].array.map { $0["zone_id"] == saved["zone_id"] ? saved : $0 })
+          items[index] = .object(row)
+          groups.value = .object(["items": .array(items)])
+        }
+      }
+      Text("延迟校正 · 负值提前，正值延后，下一次起播生效")
+        .font(.caption2).foregroundStyle(.secondary)
+    }
+  }
+}
+
+struct GroupVolumeButton: View {
+  let store: MusicStore
+  @State private var open = false
+  @StoredState private var groups = ResourceStore()
+  var body: some View {
+    Button { open.toggle() } label: { Label("设备音量", systemImage: "slider.horizontal.3") }
+      .buttonStyle(.borderless).help("分别调节各设备的音量和延迟")
+      .popover(isPresented: $open) {
+        VStack(alignment: .leading, spacing: 16) {
+          Text(store.zone?.name ?? "设备组合").font(.headline)
+          ResourceNotice(resource: groups)
+          if let group = groups.value["items"].array.first(where: { $0["zone_id"].string == store.zone?.id }) {
+            GroupMemberControls(store: store, group: group, groups: groups)
+          }
+        }.padding(18).frame(width: 366)
+        .task(id: store.volumeTargetID) {
+          while !Task.isCancelled && store.connected {
+            await groups.load("/device-groups", store: store)
+            do { try await Task.sleep(for: .seconds(10)) } catch { break }
+          }
+        }
+      }
   }
 }
